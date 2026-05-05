@@ -30,7 +30,7 @@ O projeto utiliza tecnologias modernas do ecossistema Java para garantir escalab
 
 Para entender melhor os detalhes técnicos, acesse as seções abaixo:
 
-1.  [**Arquitetura do Sistema**](Arquitetura) — Detalhes sobre as decisões arquiteturais, separação em módulos e protocolos de comunicação interna.
+1.  [**Arquitetura do Sistema**](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura) — Detalhes sobre as decisões arquiteturais, separação em módulos e protocolos de comunicação interna.
 2.  [**Modelagem do Módulo Auth**](Modulo-Auth) — Diagramas de classes, fluxo de autenticação e atribuição de responsabilidades.
 
 ---
