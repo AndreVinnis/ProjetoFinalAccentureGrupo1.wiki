@@ -23,7 +23,7 @@ O projeto utiliza tecnologias modernas do ecossistema Java para garantir escalab
 * [André Vinícius Barros Macambira](https://github.com/AndreVinnis)
 * [Andrey](https://github.com/Aster240)
 * [Antônio](https://github.com/antoniohortencio)
-* [Cainã](https://github.com/CMouraAraujo)
+* [Cainã Moura Araújo](https://github.com/CMouraAraujo)
 * **Prazo de Execução:** 11 dias de desenvolvimento intensivo (Sprints curtas)
 
 ## 📖 Documentação (Páginas da Wiki)
