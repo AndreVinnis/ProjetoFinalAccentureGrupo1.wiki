@@ -8,8 +8,8 @@
 * [Equipe |👥](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Equipe)
 
 ### 🛠️ Documentação Técnica
-* [[Arquitetura|🏗️ Arquitetura do Sistema]]
-* [[Modulo-Auth|🔐 Módulo Auth & Segurança]](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth)
+* [Arquitetura |🏗️]https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura
+* [Modulo-Auth |🔐](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth)
 * [[Modulo-Ecommerce|🛒 Módulo E-commerce]]
 * [[Modulo-Bancario|🏦 Módulo Bancário]]
 * [[Mensageria|✉️ Integração RabbitMQ]]
