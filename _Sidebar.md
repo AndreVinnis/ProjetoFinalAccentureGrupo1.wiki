@@ -10,8 +10,8 @@
 ### 🛠️ Documentação Técnica
 * [Arquitetura |🏗️](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura)
 * [Modulo-Auth |🔐](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth)
-* [Modulo-Ecommerce |🛒](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce)
-* [[Modulo-Bancario|🏦 Módulo Bancário]]
+* [[Modulo-Bancario |🏦](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce)
+* [[Modulo-Ecommerce |🛒 Módulo Bancário]]
 * [[Mensageria|✉️ Integração RabbitMQ]]
 
 ### 🚀 Execução
