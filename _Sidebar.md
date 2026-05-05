@@ -11,7 +11,7 @@
 * [Arquitetura |🏗️](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura)
 * [Modulo-Auth |🔐](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth)
 * [Modulo-Bancario |🏦](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce)
-* [[Modulo-Ecommerce |🛒 Módulo Bancário]]
+* [Modulo-Ecommerce |🛒](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce)
 * [[Mensageria|✉️ Integração RabbitMQ]]
 
 ### 🚀 Execução
