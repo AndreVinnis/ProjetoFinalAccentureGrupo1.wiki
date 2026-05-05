@@ -1,0 +1,309 @@
+# Módulo Banking
+
+Módulo responsável pelo **domínio bancário** da aplicação. Gerencia contas, saldos, transações, cartões de crédito e faturas. Expõe operações para o módulo `ecommerce` (débito de saldo e cobrança no cartão) e fornece endpoints para usuários comuns e administradores bancários.
+
+## Estrutura interna
+
+```
+com.grupo.projeto.banking
+├── api          ← BankingFacade, AccountInfo (público para outros módulos)
+├── controller   ← AccountController, CardController, InvoiceController, AdminAccountController, AdminBillingController
+├── dto          ← BalanceResponse, AccountResponse, TransactionResponse, CardResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
+├── service      ← AccountService, TransactionService, CardService, InvoiceService, BillingScheduler
+├── repository   ← AccountHolderRepository, AccountRepository, TransactionRepository, CardRepository, InvoiceRepository, CardPurchaseRepository
+├── domain        ← AccountHolder, Account, Transaction, Card, Invoice, CardPurchase + enums
+└── listener     ← UserRegisteredListener
+```
+
+## Modelo de domínio
+
+### `AccountHolder`
+
+Representa o usuário enquanto correntista. Vinculado ao `User` do módulo `auth` via `userId` (referência lógica, sem `@ManyToOne` cruzando módulos).
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `userId` | `Long` | Referência ao `User` do auth |
+| `cpf` | `String` | CPF (único) |
+| `birthDate` | `LocalDate` | Data de nascimento |
+| `createdAt` | `Instant` | Data de criação |
+| `updatedAt` | `Instant` | Data de criação |
+
+### `Account`
+
+A conta bancária. Possui saldo, status e está associada a um `AccountHolder` (1-para-1) e a um `Card` (1-para-1).
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `holder` | `AccountHolder` | Titular |
+| `accountNumber` | `String` | Número da conta (único) |
+| `balance` | `BigDecimal` | Saldo atual (nunca negativo) |
+| `status` | `AccountStatus` | `ACTIVE`, `RESTRICTED` ou `BLOCKED` |
+| `createdAt` | `Instant` | Data de criação |
+
+**`AccountStatus`** (enum):
+
+| Valor | Significado |
+|---|---|
+| `ACTIVE` | Funcionamento normal. |
+| `RESTRICTED` | Débitos bloqueados por fatura em atraso. Depósitos e pagamento de fatura ainda permitidos. |
+| `BLOCKED` | Bloqueio total (manual pelo admin, fraude, etc.). |
+
+### `Transaction`
+
+Cada movimentação na conta gera uma transação imutável, com `balanceAfter` (snapshot do saldo após a operação) para rastreabilidade.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `account` | `Account` | Conta da transação |
+| `type` | `TransactionType` | `DEPOSIT`, `WITHDRAW`, `PAYMENT`, `REFUND` |
+| `amount` | `BigDecimal` | Valor (sempre positivo) |
+| `balanceAfter` | `BigDecimal` | Saldo da conta logo após a operação |
+| `reference` | `String` | Referência externa (ex: `"ORDER-42"`) |
+| `description` | `String` | Descrição livre |
+| `createdAt` | `Instant` | Data/hora |
+
+### `Card`
+
+Cartão vinculado à conta. Cada conta tem **um único cartão**, criado automaticamente no momento do cadastro do usuário.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `account` | `Account` | Conta vinculada |
+| `cardNumber` | `String` | Número do cartão (único) |
+| `limitTotal` | `BigDecimal` | Limite total do cartão |
+| `limitAvailable` | `BigDecimal` | Limite disponível (cai a cada compra, restaura ao pagar fatura) |
+| `closingDay` | `int` | Dia do mês de fechamento da fatura |
+| `dueDay` | `int` | Dia do mês de vencimento da fatura |
+| `status` | `CardStatus` | `ACTIVE` ou `BLOCKED` |
+| `createdAt` | `Instant` | Data de criação |
+
+**`CardStatus`** (enum): `ACTIVE`, `BLOCKED`.
+
+### `Invoice`
+
+Fatura mensal do cartão. Cada cartão tem várias faturas ao longo do tempo (uma por mês), cada uma agrupando as compras feitas em seu período.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `card` | `Card` | Cartão da fatura |
+| `referenceMonth` | `YearMonth` | Mês de referência (ex: `2026-05`) |
+| `closingDate` | `LocalDate` | Data de fechamento |
+| `dueDate` | `LocalDate` | Data de vencimento |
+| `totalAmount` | `BigDecimal` | Soma das compras |
+| `paidAmount` | `BigDecimal` | Quanto já foi pago |
+| `status` | `InvoiceStatus` | `OPEN`, `CLOSED`, `PAID`, `OVERDUE` |
+| `closedAt` | `Instant` | Quando virou `CLOSED` |
+| `paidAt` | `Instant` | Quando virou `PAID` |
+
+**`InvoiceStatus`** (enum):
+
+| Valor | Significado |
+|---|---|
+| `OPEN` | Fatura corrente; recebe novas compras. |
+| `CLOSED` | Período fechou; aguarda pagamento. |
+| `PAID` | Paga (manual ou automaticamente no vencimento). |
+| `OVERDUE` | Venceu sem pagamento. Causa restrição na conta e bloqueio do cartão. |
+
+### `CardPurchase`
+
+Cada compra feita no cartão. Vinculada à fatura `OPEN` no momento da compra.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `card` | `Card` | Cartão usado |
+| `invoice` | `Invoice` | Fatura na qual a compra entrou |
+| `amount` | `BigDecimal` | Valor da compra |
+| `description` | `String` | Descrição |
+| `reference` | `String` | Referência externa (ex: `"ORDER-42"`) |
+| `purchaseDate` | `Instant` | Data/hora da compra |
+
+## Serviços
+
+### `AccountService`
+
+Operações de conta: criação, consulta de saldo, débito, crédito, depósito e gerenciamento de restrições.
+
+Métodos principais:
+- `createAccountHolder(userId, cpf, birthDate)`
+- `getBalance(userId): BigDecimal`
+- `deposit(userId, amount, description)`
+- `debit(userId, amount, reference)` — exige `status == ACTIVE`
+- `credit(userId, amount, reference)` — permitido também em `RESTRICTED`
+- `applyOverdueRestriction(account, card)` — usado pelo `InvoiceService`
+- `releaseOverdueRestriction(account, card)` — usado pelo `InvoiceService`
+
+### `TransactionService`
+
+Consultas no histórico de transações (`listByUser`, `listAll`).
+
+### `CardService`
+
+Operações no cartão.
+
+Métodos principais:
+- `createCardForAccount(account)` — cria cartão de fábrica
+- `chargeCard(userId, amount, description, reference)` — registra compra, decrementa limite, vincula à fatura aberta
+- `blockCard(cardId)` / `unblockCard(cardId)`
+
+### `InvoiceService`
+
+Núcleo da lógica de fatura: criação, fechamento, pagamento, vencimento.
+
+Métodos principais:
+- `getOrCreateOpenInvoice(card): Invoice` — usado pelo `CardService` em cada compra
+- `closeInvoice(invoice)` — fecha período, abre nova fatura
+- `payInvoice(invoiceId, amount)` — pagamento manual pelo usuário
+- `chargeDueInvoices()` — debita automaticamente as faturas vencidas
+- `markOverdue(invoice)` — marca como `OVERDUE`, aplica restrições
+
+### `BillingScheduler`
+
+Componente que agenda a execução diária do ciclo de cobrança. Ver seção [Estratégia de cobrança automática](#estratégia-de-cobrança-automática).
+
+## Controllers
+
+### Endpoints do usuário
+
+| Método | Endpoint | Descrição |
+|---|---|---|
+| `GET` | `/banking/accounts/me` | Dados da conta |
+| `GET` | `/banking/accounts/me/balance` | Saldo atual |
+| `POST` | `/banking/accounts/me/deposit` | Depósito (simula caixa eletrônico) |
+| `GET` | `/banking/accounts/me/transactions` | Extrato (paginado) |
+| `GET` | `/banking/cards/me` | Dados do cartão |
+| `GET` | `/banking/cards/me/purchases` | Compras do cartão |
+| `GET` | `/banking/invoices/current` | Fatura aberta |
+| `GET` | `/banking/invoices` | Histórico de faturas |
+| `POST` | `/banking/invoices/{id}/pay` | Pagamento manual |
+
+### Endpoints administrativos (`BANKING_ADMIN`)
+
+| Método | Endpoint | Descrição |
+|---|---|---|
+| `GET` | `/banking/admin/accounts` | Lista todas as contas |
+| `POST` | `/banking/admin/accounts/{id}/deposit` | Depósito manual |
+| `POST` | `/banking/admin/accounts/{id}/block` | Bloqueio manual |
+| `POST` | `/banking/admin/billing/run-day` | Roda o ciclo de cobrança diário |
+| `POST` | `/banking/admin/billing/invoices/{id}/close` | Força fechamento de fatura |
+| `POST` | `/banking/admin/billing/charge-overdue` | Força cobrança de faturas vencidas |
+
+Todos protegidos com `@PreAuthorize("hasRole('BANKING_ADMIN')")`.
+
+## API pública
+
+```java
+public interface BankingFacade {
+    BigDecimal getBalance(Long userId);
+    void debit(Long userId, BigDecimal amount, String reference);
+    void credit(Long userId, BigDecimal amount, String reference);
+    void chargeCard(Long userId, BigDecimal amount, String description, String reference);
+    AccountInfo getAccountInfo(Long userId);
+}
+```
+
+`AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
+
+## Regras de negócio importantes
+
+### Saldo nunca fica negativo
+
+Toda operação de débito (`debit`, pagamento de fatura) verifica saldo suficiente antes de executar. Se insuficiente, lança exceção e a transação rola back.
+
+### Status `RESTRICTED` da conta
+
+Quando uma fatura vira `OVERDUE`:
+1. `Invoice.status` → `OVERDUE`
+2. `Card.status` → `BLOCKED`
+3. `Account.status` → `RESTRICTED`
+4. Publica `InvoiceOverdueEvent` → e-mail de aviso via RabbitMQ
+
+Operações permitidas em `RESTRICTED`:
+- Depósito na conta
+- Pagamento da fatura em atraso
+- Recebimento de crédito (refund)
+- Consultas (saldo, extrato)
+
+Operações bloqueadas em `RESTRICTED`:
+- Compra à vista no e-commerce (débito)
+- Saque
+- Nova compra no cartão (cartão também está bloqueado)
+
+Quando a fatura é paga:
+1. `Invoice.status` → `PAID`
+2. `Card.status` → `ACTIVE`
+3. `Account.status` → `ACTIVE`
+4. Publica `InvoicePaidEvent` → e-mail de confirmação
+
+### Compra entra na fatura aberta
+
+Toda compra no cartão chama `InvoiceService.getOrCreateOpenInvoice(card)`, que retorna a fatura `OPEN` atual (criando uma se não existir). Após o fechamento, novas compras vão para a próxima fatura.
+
+### Cartão criado de fábrica
+
+No momento do cadastro do usuário (via `UserRegisteredEvent`), o `UserRegisteredListener` cria `AccountHolder`, `Account` e `Card` em uma única transação.
+
+## Estratégia de cobrança automática
+
+A cobrança diária (fechamento de faturas + débito de faturas vencidas) é projetada para ser **resiliente a falhas e a períodos de inatividade do sistema**.
+
+### Lógica idempotente
+
+Os métodos do `InvoiceService` são escritos de forma **declarativa**: processam o que precisa ser processado, em vez de assumir que hoje é exatamente o dia certo. Isso permite que rodem múltiplas vezes no mesmo dia sem efeitos colaterais e que recuperem dias perdidos automaticamente.
+
+```java
+// Errado (frágil)
+if (LocalDate.now().getDayOfMonth() == card.getClosingDay()) { ... }
+
+// Certo (idempotente)
+if (!LocalDate.now().isBefore(invoice.getClosingDate())) { ... }
+```
+
+### Três gatilhos, mesma lógica
+
+A execução do `runDailyBilling()` é disparada por três caminhos, todos chamando os mesmos métodos idempotentes:
+
+1. **`@Scheduled(cron = "0 0 1 * * *")`** — todo dia 1h da manhã, quando o app está rodando.
+2. **`@EventListener(ApplicationReadyEvent.class)`** — uma vez no startup do app, recuperando dias perdidos.
+3. **`POST /banking/admin/billing/run-day`** — disparo manual via endpoint admin (para demo e debugging).
+
+Se o app ficou desligado 5 dias e havia faturas que deveriam ter fechado e/ou sido cobradas, no próximo boot tudo é processado de uma vez.
+
+### Suporte a "viagem no tempo" para demo
+
+Para facilitar a apresentação (mostrar o ciclo completo de uma fatura em poucos minutos), o `InvoiceService` injeta um `Clock` em vez de chamar `LocalDate.now()` diretamente:
+
+```java
+public class InvoiceService {
+    private final Clock clock;
+    public LocalDate today() { return LocalDate.now(clock); }
+}
+```
+
+Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser substituído por um `Clock.fixed(...)` controlado por endpoint admin (`POST /banking/admin/billing/set-date`).
+
+## Integração com outros módulos
+
+### Consumido por
+
+- **`ecommerce`** — usa `BankingFacade` para débito (pagamento à vista) e `chargeCard` (pagamento no cartão).
+
+### Depende de
+
+- **`auth`** — usa `UserFacade` para validar que o `userId` existe ao criar `AccountHolder`.
+
+### Eventos publicados
+
+- `InvoiceOverdueEvent` — quando uma fatura vira `OVERDUE`.
+- `InvoicePaidEvent` — quando uma fatura é paga.
+- `CardChargedEvent` — quando o cartão é cobrado (opcional, útil para notificações).
+
+### Eventos consumidos
+
+- `UserRegisteredEvent` (do `auth`) — dispara criação de `AccountHolder`, `Account` e `Card`.
