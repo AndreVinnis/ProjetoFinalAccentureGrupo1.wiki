@@ -32,6 +32,7 @@ Para entender melhor os detalhes técnicos, acesse as seções abaixo:
 
 1.  [**Arquitetura do Sistema**](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura) — Detalhes sobre as decisões arquiteturais, separação em módulos e protocolos de comunicação interna.
 2.  [**Modelagem do Módulo Auth**](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth) — Diagramas de classes, fluxo de autenticação e atribuição de responsabilidades.
+3.  [**Modelagem do Módulo Auth**](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce) — Diagramas de classes, fluxo de autenticação e atribuição de responsabilidades.
 
 ---
 _⚠️ Esta wiki está em constante atualização e será expandida conforme o refinamento do projeto._
