@@ -8,7 +8,7 @@
 * [Equipe |👥](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Equipe)
 
 ### 🛠️ Documentação Técnica
-* [Arquitetura |🏗️]https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura
+* [Arquitetura |🏗️](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Arquitetura)
 * [Modulo-Auth |🔐](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth)
 * [[Modulo-Ecommerce|🛒 Módulo E-commerce]]
 * [[Modulo-Bancario|🏦 Módulo Bancário]]
