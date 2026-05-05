@@ -1,0 +1,23 @@
+### 🏢 Academia Java
+**Projeto Final — Accenture**
+
+---
+
+### 📌 Início
+* [[Home|🏠 Home/Sobre]]
+* [[Equipe|👥 Integrantes]]
+
+### 🛠️ Documentação Técnica
+* [[Arquitetura|🏗️ Arquitetura do Sistema]]
+* [[Modulo-Auth|🔐 Módulo Auth & Segurança]]
+* [[Modulo-Ecommerce|🛒 Módulo E-commerce]]
+* [[Modulo-Bancario|🏦 Módulo Bancário]]
+* [[Mensageria|✉️ Integração RabbitMQ]]
+
+### 🚀 Execução
+* [[Setup|⚙️ Guia de Instalação]]
+* [[API-Endpoints|📖 Endpoints da API]]
+
+---
+> 📅 **Prazo:** 11 dias
+> ☕ **Java 21 + Spring**
