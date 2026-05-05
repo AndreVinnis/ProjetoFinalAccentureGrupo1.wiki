@@ -132,6 +132,33 @@ Cada compra feita no cartão. Vinculada à fatura `OPEN` no momento da compra.
 | `reference` | `String` | Referência externa (ex: `"ORDER-42"`) |
 | `purchaseDate` | `Instant` | Data/hora da compra |
 
+### `PaymentRequest`
+
+Cobrança PIX gerada para receber um pagamento. Funciona como um "QR code" — o pagador usa o código para confirmar a transferência.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador |
+| `code` | `String` | Código único (UUID curto), usado pelo pagador |
+| `recipient` | `Account` | Conta que vai receber (geralmente a `MERCHANT`) |
+| `amount` | `BigDecimal` | Valor da cobrança |
+| `description` | `String` | Descrição amigável (ex: `"Pagamento do pedido #42"`) |
+| `reference` | `String` | Referência externa (ex: `"ORDER-42"`) |
+| `status` | `PaymentRequestStatus` | `PENDING`, `PAID`, `EXPIRED` ou `CANCELLED` |
+| `createdAt` | `Instant` | Criação |
+| `expiresAt` | `Instant` | Expira em **30 minutos** após a criação |
+| `paidAt` | `Instant` | Quando foi pago (se `PAID`) |
+| `paidByUserId` | `Long` | Quem pagou (se `PAID`) |
+
+**`PaymentRequestStatus`** (enum):
+
+| Valor | Significado |
+|---|---|
+| `PENDING` | Aguardando pagamento. |
+| `PAID` | Pago com sucesso. |
+| `EXPIRED` | 30 minutos passaram sem pagamento. |
+| `CANCELLED` | Cancelado manualmente (ex: pedido cancelado antes de pagar). |
+
 ## Serviços
 
 ### `AccountService`
@@ -190,6 +217,8 @@ Componente que agenda a execução diária do ciclo de cobrança. Ver seção [E
 | `GET` | `/banking/invoices/current` | Fatura aberta |
 | `GET` | `/banking/invoices` | Histórico de faturas |
 | `POST` | `/banking/invoices/{id}/pay` | Pagamento manual |
+| `GET` | `/banking/pix/{code}` | Consulta uma cobrança PIX antes de pagar |
+| `POST` | `/banking/pix/pay` | Paga uma cobrança PIX colando o código |
 
 ### Endpoints administrativos (`BANKING_ADMIN`)
 
@@ -209,18 +238,20 @@ Todos protegidos com `@PreAuthorize("hasRole('BANKING_ADMIN')")`.
 ```java
 public interface BankingFacade {
     BigDecimal getBalance(Long userId);
-    void receivePayment(Long fromUserId, BigDecimal amount, String reference);
+    String createPaymentRequest(BigDecimal amount, String description, String reference);
     void chargeCard(Long userId, BigDecimal amount, String description, String reference);
     void issueRefund(Long toUserId, BigDecimal amount, String description);
+    void cancelPaymentRequest(String code);
     AccountInfo getAccountInfo(Long userId);
 }
 ```
 
 | Método | Comportamento interno |
 |---|---|
-| `receivePayment` | Débito na conta do cliente + crédito na conta da empresa (`MERCHANT`). Usado para pagamento via PIX. |
-| `chargeCard` | Cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). |
-| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente. Usado para estorno de pedidos cancelados. Sempre via PIX, independente do método de pagamento original. |
+| `createPaymentRequest` | Cria uma `PaymentRequest` com status `PENDING`, recipient = `MERCHANT`, expirando em 30 minutos. **Não move dinheiro** ainda — só gera o código. Retorna o código para o ecommerce mostrar ao usuário. |
+| `chargeCard` | Cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). Síncrono. |
+| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente. Usado para estorno de pedidos cancelados. Sempre via PIX. |
+| `cancelPaymentRequest` | Marca uma `PaymentRequest` `PENDING` como `CANCELLED`. Usado se o pedido for cancelado antes do pagamento. |
 
 `AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
 
@@ -258,6 +289,31 @@ Quando a fatura é paga:
 ### Compra entra na fatura aberta
 
 Toda compra no cartão chama `InvoiceService.getOrCreateOpenInvoice(card)`, que retorna a fatura `OPEN` atual (criando uma se não existir). Após o fechamento, novas compras vão para a próxima fatura.
+
+### Fluxo de cobrança PIX (assíncrono)
+
+O pagamento via PIX no e-commerce é **assíncrono em duas etapas**, simulando o PIX real:
+
+1. O `ecommerce` chama `bankingFacade.createPaymentRequest(amount, desc, ref)` — banking cria uma `PaymentRequest` `PENDING` e devolve o código.
+2. O `ecommerce` mostra o código para o cliente e cria o `Order` com status `PENDING`. **Nenhum dinheiro foi movido ainda.**
+3. O cliente vai ao módulo banking e chama `POST /banking/pix/pay` com o código.
+4. O `PaymentService.payByCode(payerUserId, code)`:
+   - Valida que a `PaymentRequest` existe, está `PENDING` e não expirou.
+   - Valida saldo do pagador (status da conta + valor disponível).
+   - Debita o pagador, credita o `recipient` (a empresa).
+   - Marca a `PaymentRequest` como `PAID`.
+   - Publica `PaymentReceivedEvent(reference, amount, payerUserId)`.
+5. O `ecommerce` escuta o evento e finaliza o pedido.
+
+### Expiração de cobranças PIX
+
+Toda `PaymentRequest` expira em **30 minutos** após a criação. Um scheduler dedicado (`PaymentExpirationScheduler`) com a mesma estratégia idempotente do `BillingScheduler`:
+
+1. **`@Scheduled(fixedDelay = 60000)`** — varre a cada 1 minuto.
+2. **`@EventListener(ApplicationReadyEvent.class)`** — verifica no startup.
+3. **`POST /banking/admin/billing/expire-pix-now`** — disparo manual para demo.
+
+A cada execução, busca `PaymentRequest` em `PENDING` com `expiresAt < now()`, marca como `EXPIRED` e publica `PaymentExpiredEvent(reference)`. O `ecommerce` consome esse evento e cancela o pedido.
 
 ### Cartão criado de fábrica
 
@@ -344,7 +400,7 @@ Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser su
 
 ### Consumido por
 
-- **`ecommerce`** — usa `BankingFacade` para `receivePayment` (pagamento via PIX), `chargeCard` (pagamento no cartão) e `issueRefund` (estorno em caso de cancelamento).
+- **`ecommerce`** — usa `BankingFacade` para `createPaymentRequest` (gera código PIX no checkout), `chargeCard` (pagamento síncrono via cartão) e `issueRefund` (estorno em caso de cancelamento).
 
 ### Depende de
 
@@ -355,6 +411,8 @@ Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser su
 - `InvoiceOverdueEvent` — quando uma fatura vira `OVERDUE`.
 - `InvoicePaidEvent` — quando uma fatura é paga.
 - `CardChargedEvent` — quando o cartão é cobrado (opcional, útil para notificações).
+- `PaymentReceivedEvent(reference, amount, payerUserId)` — quando uma cobrança PIX é paga.
+- `PaymentExpiredEvent(reference)` — quando uma cobrança PIX expira sem pagamento.
 
 ### Eventos consumidos
 
