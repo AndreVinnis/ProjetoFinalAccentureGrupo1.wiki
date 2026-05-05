@@ -32,14 +32,15 @@ Representa o usuário enquanto correntista. Vinculado ao `User` do módulo `auth
 
 ### `Account`
 
-A conta bancária. Possui saldo, status e está associada a um `AccountHolder` (1-para-1) e a um `Card` (1-para-1).
+A conta bancária. Possui saldo, status, tipo e está associada a um `AccountHolder` (1-para-1, exceto na conta da empresa) e a um `Card` (1-para-1, somente para contas de cliente).
 
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | `Long` | Identificador |
-| `holder` | `AccountHolder` | Titular |
+| `holder` | `AccountHolder` | Titular (nulo para a conta da empresa) |
 | `accountNumber` | `String` | Número da conta (único) |
 | `balance` | `BigDecimal` | Saldo atual (nunca negativo) |
+| `accountType` | `AccountType` | `CUSTOMER` ou `MERCHANT` |
 | `status` | `AccountStatus` | `ACTIVE`, `RESTRICTED` ou `BLOCKED` |
 | `createdAt` | `Instant` | Data de criação |
 
@@ -50,6 +51,13 @@ A conta bancária. Possui saldo, status e está associada a um `AccountHolder` (
 | `ACTIVE` | Funcionamento normal. |
 | `RESTRICTED` | Débitos bloqueados por fatura em atraso. Depósitos e pagamento de fatura ainda permitidos. |
 | `BLOCKED` | Bloqueio total (manual pelo admin, fraude, etc.). |
+
+**`AccountType`** (enum):
+
+| Valor | Significado |
+|---|---|
+| `CUSTOMER` | Conta de cliente comum. Vinculada a um `AccountHolder` e a um `Card`. |
+| `MERCHANT` | Conta da empresa do e-commerce. Recebe os pagamentos das vendas e envia os estornos. Existe **somente uma** no sistema. |
 
 ### `Transaction`
 
@@ -201,12 +209,18 @@ Todos protegidos com `@PreAuthorize("hasRole('BANKING_ADMIN')")`.
 ```java
 public interface BankingFacade {
     BigDecimal getBalance(Long userId);
-    void debit(Long userId, BigDecimal amount, String reference);
-    void credit(Long userId, BigDecimal amount, String reference);
+    void receivePayment(Long fromUserId, BigDecimal amount, String reference);
     void chargeCard(Long userId, BigDecimal amount, String description, String reference);
+    void issueRefund(Long toUserId, BigDecimal amount, String description);
     AccountInfo getAccountInfo(Long userId);
 }
 ```
+
+| Método | Comportamento interno |
+|---|---|
+| `receivePayment` | Débito na conta do cliente + crédito na conta da empresa (`MERCHANT`). Usado para pagamento via PIX. |
+| `chargeCard` | Cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). |
+| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente. Usado para estorno de pedidos cancelados. Sempre via PIX, independente do método de pagamento original. |
 
 `AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
 
@@ -248,6 +262,44 @@ Toda compra no cartão chama `InvoiceService.getOrCreateOpenInvoice(card)`, que 
 ### Cartão criado de fábrica
 
 No momento do cadastro do usuário (via `UserRegisteredEvent`), o `UserRegisteredListener` cria `AccountHolder`, `Account` e `Card` em uma única transação.
+
+### Conta da empresa (`MERCHANT`)
+
+O sistema possui **uma única conta `MERCHANT`** que representa a tesouraria da empresa do e-commerce. Ela é criada automaticamente no startup pelo `CompanyAccountInitializer`, com saldo inicial alto (R$ 10.000.000) por seed. Esse saldo serve para garantir que sempre haja fundos para estornos.
+
+A conta `MERCHANT`:
+- Não tem `AccountHolder` nem `Card`.
+- Recebe créditos a cada pagamento PIX (`receivePayment`) e a cada compra no cartão (`chargeCard`).
+- É debitada a cada estorno (`issueRefund`).
+- Não pode ser acessada via endpoints de cliente comum.
+
+### Fluxo financeiro
+
+O sistema modela o cliente e a empresa como pontas das transações. O banco em si **não tem conta** — o dinheiro de pagamento de fatura simplesmente "some" do modelo (representando o lucro do banco, fora do escopo).
+
+**PIX (simétrico):** uma única operação direta.
+
+```
+cliente ──[R$ X]──> empresa
+```
+
+**Cartão de crédito (assimétrico):** dinheiro flui em dois momentos separados, com o banco como intermediário invisível.
+
+```
+no momento da compra:
+    [banco emissor] ──[R$ X]──> empresa     (banco fronta, empresa recebe)
+
+no momento do pagamento da fatura:
+    cliente ──[R$ X]──> [banco emissor]     (cliente paga, dinheiro some)
+```
+
+O efeito **net** é o mesmo do PIX: o cliente paga R$ X, a empresa recebe R$ X. A diferença é o intervalo de tempo entre as duas pontas, durante o qual o banco efetivamente "empresta" o valor — representando, conceitualmente, os juros e taxas que o banco ganha (fora do nosso escopo de modelagem).
+
+**Estorno (sempre via PIX, da empresa para o cliente):**
+
+```
+empresa ──[R$ X]──> cliente   (descrição: "Estorno do pedido ORDER-X")
+```
 
 ## Estratégia de cobrança automática
 
@@ -292,7 +344,7 @@ Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser su
 
 ### Consumido por
 
-- **`ecommerce`** — usa `BankingFacade` para débito (pagamento à vista) e `chargeCard` (pagamento no cartão).
+- **`ecommerce`** — usa `BankingFacade` para `receivePayment` (pagamento via PIX), `chargeCard` (pagamento no cartão) e `issueRefund` (estorno em caso de cancelamento).
 
 ### Depende de
 
