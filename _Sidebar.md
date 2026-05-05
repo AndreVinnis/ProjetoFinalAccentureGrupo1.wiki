@@ -12,7 +12,7 @@
 * [Modulo-Auth |🔐](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Auth)
 * [Modulo-Bancario |🏦](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Banking)
 * [Modulo-Ecommerce |🛒](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce)
-* [[Mensageria|✉️ Integração RabbitMQ]]
+* [Mensageria | ✉️ Integração RabbitMQ](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Mensageria)
 
 ### 🚀 Execução
 * [[Setup|⚙️ Guia de Instalação]]
