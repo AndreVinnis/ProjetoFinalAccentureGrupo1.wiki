@@ -4,7 +4,7 @@
 ---
 
 ### 📌 Início
-* [[Home|🏠 Home/Sobre]]
+* [Home|🏠](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki)
 * [[Equipe|👥 Integrantes]]
 
 ### 🛠️ Documentação Técnica
