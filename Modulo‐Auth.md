@@ -30,7 +30,7 @@ com.grupo.projeto.auth
 | `roles` | `Set<Role>` | Conjunto de roles do usuário (pode ter múltiplas) |
 | `active` | `boolean` | Se a conta está ativa |
 | `createdAt` | `Instant` | Data/hora do cadastro |
-| `updatedAt` | `Instant` | Data/hora do cadastro |
+| `updatedAt` | `Instant` | Data/hora da última mudança |
 
 **`Role`** (enum)
 
