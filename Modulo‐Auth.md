@@ -21,16 +21,21 @@ com.grupo.projeto.auth
 
 **`User`** (entidade JPA)
 
+Concentra os dados de **identidade** da pessoa — informações que tanto o módulo banking quanto o ecommerce precisam consumir.
+
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | `Long` | Identificador único |
 | `name` | `String` | Nome completo |
 | `email` | `String` | E-mail (único) |
+| `cpf` | `String` | CPF (único) |
+| `birthDate` | `LocalDate` | Data de nascimento |
 | `passwordHash` | `String` | Hash BCrypt da senha |
 | `roles` | `Set<Role>` | Conjunto de roles do usuário (pode ter múltiplas) |
 | `active` | `boolean` | Se a conta está ativa |
 | `createdAt` | `Instant` | Data/hora do cadastro |
-| `updatedAt` | `Instant` | Data/hora da última mudança |
+| `updatedAt` | `Instant` | Data/hora da última atualização |
+| `updatedAt` | `Instant` | Data/hora do cadastro |
 
 **`Role`** (enum)
 
