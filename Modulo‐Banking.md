@@ -10,34 +10,23 @@ com.grupo.projeto.banking
 ├── controller   ← AccountController, CardController, InvoiceController, AdminAccountController, AdminBillingController
 ├── dto          ← BalanceResponse, AccountResponse, TransactionResponse, CardResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
 ├── service      ← AccountService, TransactionService, CardService, InvoiceService, BillingScheduler
-├── repository   ← AccountHolderRepository, AccountRepository, TransactionRepository, CardRepository, InvoiceRepository, CardPurchaseRepository
-├── domain        ← AccountHolder, Account, Transaction, Card, Invoice, CardPurchase + enums
+├── repository   ← AccountRepository, TransactionRepository, CardRepository, InvoiceRepository, CardPurchaseRepository
+├── domain       ← Account, Transaction, Card, Invoice, CardPurchase, PaymentRequest + enums
 └── listener     ← UserRegisteredListener
 ```
 
 ## Modelo de domínio
 
-### `AccountHolder`
-
-Representa o usuário enquanto correntista. Vinculado ao `User` do módulo `auth` via `userId` (referência lógica, sem `@ManyToOne` cruzando módulos).
-
-| Campo | Tipo | Descrição |
-|---|---|---|
-| `id` | `Long` | Identificador |
-| `userId` | `Long` | Referência ao `User` do auth |
-| `cpf` | `String` | CPF (único) |
-| `birthDate` | `LocalDate` | Data de nascimento |
-| `createdAt` | `Instant` | Data de criação |
-| `updatedAt` | `Instant` | Data de criação |
+> **Nota:** A entidade `AccountHolder` foi eliminada nesta iteração. CPF e data de nascimento agora vivem direto no `User` (módulo auth), por serem dados de identidade compartilhados entre contextos. A `Account` referencia o usuário diretamente por `userId`.
 
 ### `Account`
 
-A conta bancária. Possui saldo, status, tipo e está associada a um `AccountHolder` (1-para-1, exceto na conta da empresa) e a um `Card` (1-para-1, somente para contas de cliente).
+A conta bancária. Possui saldo, status, tipo e está associada a um usuário (via `userId`) e a um `Card` (1-para-1, somente para contas de cliente).
 
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | `Long` | Identificador |
-| `holder` | `AccountHolder` | Titular (nulo para a conta da empresa) |
+| `userId` | `Long` | Referência ao `User` do auth (nulo para a conta da empresa) |
 | `accountNumber` | `String` | Número da conta (único) |
 | `balance` | `BigDecimal` | Saldo atual (nunca negativo) |
 | `accountType` | `AccountType` | `CUSTOMER` ou `MERCHANT` |
@@ -166,7 +155,7 @@ Cobrança PIX gerada para receber um pagamento. Funciona como um "QR code" — o
 Operações de conta: criação, consulta de saldo, débito, crédito, depósito e gerenciamento de restrições.
 
 Métodos principais:
-- `createAccountHolder(userId, cpf, birthDate)`
+- `createAccountForUser(userId)` — cria a conta vinculada ao usuário (chamado pelo `UserRegisteredListener`)
 - `getBalance(userId): BigDecimal`
 - `deposit(userId, amount, description)`
 - `debit(userId, amount, reference)` — exige `status == ACTIVE`
@@ -317,7 +306,7 @@ A cada execução, busca `PaymentRequest` em `PENDING` com `expiresAt < now()`, 
 
 ### Cartão criado de fábrica
 
-No momento do cadastro do usuário (via `UserRegisteredEvent`), o `UserRegisteredListener` cria `AccountHolder`, `Account` e `Card` em uma única transação.
+No momento do cadastro do usuário (via `UserRegisteredEvent`), o `UserRegisteredListener` cria `Account` e `Card` em uma única transação.
 
 ### Conta da empresa (`MERCHANT`)
 
@@ -404,7 +393,7 @@ Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser su
 
 ### Depende de
 
-- **`auth`** — usa `UserFacade` para validar que o `userId` existe ao criar `AccountHolder`.
+- **`auth`** — usa `UserFacade` para validar que o `userId` existe ao criar `Account`, e para consultar dados de identidade (nome, e-mail, CPF) quando necessário.
 
 ### Eventos publicados
 
@@ -416,4 +405,4 @@ Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser su
 
 ### Eventos consumidos
 
-- `UserRegisteredEvent` (do `auth`) — dispara criação de `AccountHolder`, `Account` e `Card`.
+- `UserRegisteredEvent` (do `auth`) — dispara criação de `Account` e `Card`.
