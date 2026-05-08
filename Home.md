@@ -24,7 +24,7 @@ O projeto utiliza tecnologias modernas do ecossistema Java para garantir escalab
 * [Andrey](https://github.com/Aster240)
 * [Antônio Hortêncio Batista Rocha de Queiroga](https://github.com/antoniohortencio)
 * [Cainã Moura Araújo](https://github.com/CMouraAraujo)
-* **Prazo de Execução:** 11 dias de desenvolvimento intensivo (Sprints curtas)
+* **Prazo de Execução:** 15 dias de desenvolvimento intensivo (Sprints curtas)
 
 ## 📖 Documentação (Páginas da Wiki)
 
