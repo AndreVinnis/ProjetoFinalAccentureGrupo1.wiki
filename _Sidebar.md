@@ -19,5 +19,5 @@
 * [[API-Endpoints|📖 Endpoints da API]]
 
 ---
-> 📅 **Prazo:** 11 dias
+> 📅 **Prazo:** 15 dias
 > ☕ **Java 21 + Spring**
