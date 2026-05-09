@@ -6,12 +6,15 @@ Módulo responsável pelo **domínio bancário** da aplicação. Gerencia contas
 
 ```
 com.grupo.projeto.banking
-├── api          ← BankingFacade, AccountInfo (público para outros módulos)
-├── controller   ← AccountController, CardController, InvoiceController, AdminAccountController, AdminBillingController
-├── dto          ← BalanceResponse, AccountResponse, TransactionResponse, CardResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
-├── service      ← AccountService, TransactionService, CardService, InvoiceService, BillingScheduler
-├── repository   ← AccountRepository, TransactionRepository, CardRepository, InvoiceRepository, CardPurchaseRepository
-├── domain       ← Account, Transaction, Card, Invoice, CardPurchase, PaymentRequest + enums
+├── api          ← BankingFacade, BankingFacadeImpl, AccountInfo (público para outros módulos)
+├── config       ← CompanyAccountInitializer (cria conta MERCHANT no startup)
+├── controller   ← PixController, AccountController, CardController, InvoiceController, AdminAccountController, AdminBillingController
+├── dto          ← PayPixRequest, PaymentRequestResponse, BalanceResponse, AccountResponse, TransactionResponse, CardResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
+├── event        ← PaymentReceivedEvent, PaymentExpiredEvent, InvoiceOverdueEvent, InvoicePaidEvent
+├── exception    ← AccountNotFoundException, InsufficientBalanceException, AccountNotActiveException, PaymentRequestNotFoundException, PaymentRequestNotPayableException
+├── service      ← AccountService, PixService, TransactionService, CardService, InvoiceService, BillingScheduler
+├── repository   ← AccountRepository, PaymentRequestRepository, TransactionRepository, CardRepository, InvoiceRepository, CardPurchaseRepository
+├── model        ← Account, PaymentRequest, Transaction, Card, Invoice, CardPurchase + enums
 └── listener     ← UserRegisteredListener
 ```
 
@@ -152,16 +155,28 @@ Cobrança PIX gerada para receber um pagamento. Funciona como um "QR code" — o
 
 ### `AccountService`
 
-Operações de conta: criação, consulta de saldo, débito, crédito, depósito e gerenciamento de restrições.
+Operações de conta: criação, consulta de saldo, débito, crédito e gerenciamento de restrições.
 
 Métodos principais:
-- `createAccountForUser(userId)` — cria a conta vinculada ao usuário (chamado pelo `UserRegisteredListener`)
+- `createForUser(userId): Account` — cria a conta vinculada ao usuário (chamado pelo `UserRegisteredListener`). Idempotente.
+- `findByUserId(userId): Account` — recupera a conta de um usuário (lança `AccountNotFoundException` se não existir).
 - `getBalance(userId): BigDecimal`
-- `deposit(userId, amount, description)`
-- `debit(userId, amount, reference)` — exige `status == ACTIVE`
-- `credit(userId, amount, reference)` — permitido também em `RESTRICTED`
-- `applyOverdueRestriction(account, card)` — usado pelo `InvoiceService`
-- `releaseOverdueRestriction(account, card)` — usado pelo `InvoiceService`
+- `debit(account, amount)` — exige `status == ACTIVE` e saldo suficiente.
+- `credit(account, amount)` — permitido em `ACTIVE` e `RESTRICTED` (bloqueado só em `BLOCKED`).
+- `applyOverdueRestriction(account, card)` — *futuro* (módulo de invoice).
+- `releaseOverdueRestriction(account, card)` — *futuro* (módulo de invoice).
+
+### `PixService`
+
+Lógica do pagamento PIX. Não consome a `BankingFacade` — é exposto diretamente via `PixController` ao usuário pagador.
+
+Métodos principais:
+- `getByCode(code): PaymentRequest` — consulta uma cobrança antes de pagar.
+- `payByCode(code, payerEmail): PaymentRequest` — debita pagador, credita recipient, marca como `PAID`, publica `PaymentReceivedEvent`. Se a cobrança estiver vencida, marca como `EXPIRED` e publica `PaymentExpiredEvent`.
+
+### `CompanyAccountInitializer`
+
+Componente que roda no `ApplicationReadyEvent` e garante que existe **uma conta `MERCHANT`** com saldo inicial de R$ 10.000.000. Idempotente — não cria duplicada se já existir.
 
 ### `TransactionService`
 
@@ -206,8 +221,8 @@ Componente que agenda a execução diária do ciclo de cobrança. Ver seção [E
 | `GET` | `/banking/invoices/current` | Fatura aberta |
 | `GET` | `/banking/invoices` | Histórico de faturas |
 | `POST` | `/banking/invoices/{id}/pay` | Pagamento manual |
-| `GET` | `/banking/pix/{code}` | Consulta uma cobrança PIX antes de pagar |
-| `POST` | `/banking/pix/pay` | Paga uma cobrança PIX colando o código |
+| `GET` | `/banking/pix/{code}` | Consulta uma cobrança PIX antes de pagar (público para qualquer usuário autenticado) |
+| `POST` | `/banking/pix/pay` | Paga uma cobrança PIX colando o código. Body: `{ "code": "..." }`. Debita do pagador (extraído do JWT), credita o recipient, publica `PaymentReceivedEvent`. |
 
 ### Endpoints administrativos (`BANKING_ADMIN`)
 
@@ -243,6 +258,18 @@ public interface BankingFacade {
 | `cancelPaymentRequest` | Marca uma `PaymentRequest` `PENDING` como `CANCELLED`. Usado se o pedido for cancelado antes do pagamento. |
 
 `AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
+
+## Exceções
+
+Todas mapeadas no `GlobalExceptionHandler` (módulo `shared`) para retornar status HTTP semânticos.
+
+| Exception | Status HTTP | Quando dispara |
+|---|---|---|
+| `AccountNotFoundException` | `404 Not Found` | Tentar buscar conta de um `userId` que não existe |
+| `InsufficientBalanceException` | `422 Unprocessable Entity` | Débito com saldo insuficiente |
+| `AccountNotActiveException` | `422 Unprocessable Entity` | Operação em conta `RESTRICTED` ou `BLOCKED` que não permite |
+| `PaymentRequestNotFoundException` | `404 Not Found` | Código PIX informado não existe |
+| `PaymentRequestNotPayableException` | `422 Unprocessable Entity` | Tentar pagar cobrança já paga, expirada ou cancelada |
 
 ## Regras de negócio importantes
 
