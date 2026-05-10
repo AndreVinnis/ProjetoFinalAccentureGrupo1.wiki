@@ -165,6 +165,7 @@ Métodos principais:
 - `credit(account, amount)` — permitido em `ACTIVE` e `RESTRICTED` (bloqueado só em `BLOCKED`).
 - `applyOverdueRestriction(account, card)` — *futuro* (módulo de invoice).
 - `releaseOverdueRestriction(account, card)` — *futuro* (módulo de invoice).
+- `refund(toUserId, amount, reference, description)` — debita da MERCHANT e credita o cliente. Usado em estornos de pedido cancelado.
 
 ### `PixService`
 
@@ -254,7 +255,7 @@ public interface BankingFacade {
 |---|---|
 | `createPaymentRequest` | Cria uma `PaymentRequest` com status `PENDING`, recipient = `MERCHANT`, expirando em 30 minutos. **Não move dinheiro** ainda — só gera o código. Retorna o código para o ecommerce mostrar ao usuário. |
 | `chargeCard` | Cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). Síncrono. |
-| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente. Usado para estorno de pedidos cancelados. Sempre via PIX. |
+| `issueRefund(toUserId, amount, reference, description)` | exposição pública do refund. Chamado pelo ecommerce. |
 | `cancelPaymentRequest` | Marca uma `PaymentRequest` `PENDING` como `CANCELLED`. Usado se o pedido for cancelado antes do pagamento. |
 
 `AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
