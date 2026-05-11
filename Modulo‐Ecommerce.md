@@ -6,11 +6,11 @@ Módulo responsável pelo **domínio de e-commerce**. Gerencia clientes, catálo
 
 ```
 com.grupo.projeto.ecommerce
-├── controller   ← ProductController, CartController, OrderController, AdminProductController, AdminCategoryController, AdminOrderController
-├── dto          ← ProductRequest/Response, CategoryRequest/Response, AddItemRequest, CheckoutRequest, OrderResponse, etc.
-├── service      ← CustomerService, CategoryService, ProductService, CartService, OrderService, DiscountService, OrderLifecycleScheduler
-├── repository   ← CustomerRepository, CategoryRepository, ProductRepository, CartRepository, CartItemRepository, OrderRepository, OrderItemRepository, OrderDiscountRepository
-├── domain       ← Customer, Category, Product, Cart, CartItem, Order, OrderItem, OrderDiscount + enums
+├── controller   ← ProductController, CartController, OrderController, SavedCardController, AdminProductController, AdminCategoryController, AdminOrderController
+├── dto          ← ProductRequest/Response, CategoryRequest/Response, AddItemRequest, CheckoutRequest, OrderResponse, RegisterCardRequest, SavedCardResponse, etc.
+├── service      ← CustomerService, CategoryService, ProductService, CartService, OrderService, SavedCardService, DiscountService, OrderLifecycleScheduler
+├── repository   ← CustomerRepository, CategoryRepository, ProductRepository, CartRepository, CartItemRepository, OrderRepository, OrderItemRepository, OrderDiscountRepository, SavedCardRepository
+├── domain       ← Customer, Category, Product, Cart, CartItem, Order, OrderItem, OrderDiscount, SavedCard + enums
 ├── discount     ← DiscountRule (interface), OrderTotalDiscountRule, CategoryQuantityDiscountRule, DiscountApplication
 └── listener     ← UserRegisteredListener, PaymentReceivedListener, PaymentExpiredListener
 ```
@@ -157,6 +157,25 @@ Cada desconto aplicado a um pedido vira um registro auditável.
 | `description` | `String` | Descrição amigável (ex: `"Desconto de 5% por compra acima de R$ 500"`) |
 | `amount` | `BigDecimal` | Valor abatido |
 
+### `SavedCard`
+
+Cartão de crédito **salvo pelo cliente para uso futuro**. O ecommerce **não armazena o número completo nem o CVV** — apenas referência ao cartão real (que vive no banking) e os 4 últimos dígitos para exibição.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `id` | `Long` | Identificador no ecommerce |
+| `customer` | `Customer` | Dono do cartão salvo |
+| `bankingCardId` | `Long` | ID do cartão **no módulo banking** (retornado por `bankingFacade.verifyCard`) |
+| `last4Digits` | `String` | Últimos 4 dígitos do número, para identificação visual (ex: `"1234"`) |
+| `holderName` | `String` | Nome do titular (opcional, ajuda na exibição) |
+| `createdAt` | `Instant` | Quando foi cadastrado |
+
+**Por que esse desenho:**
+
+- **Segurança** — número completo e CVV nunca ficam armazenados no ecommerce. Se o banco do ecommerce vazar, o atacante só pega `bankingCardId` + 4 dígitos, que isolados não permitem fazer compras.
+- **Realismo** — é exatamente o "tokenization" que gateways reais (Stripe, MercadoPago, PagSeguro) fazem. O comerciante guarda um token opaco, não o cartão.
+- **UX** — o usuário cadastra o cartão **uma vez** e depois só seleciona pelo final do número + redigita o CVV. Não precisa digitar 16 dígitos toda compra.
+
 ## Serviços
 
 ### `CustomerService`
@@ -199,7 +218,7 @@ Métodos principais:
 Orquestra checkout, confirmação de pagamento PIX e cancelamento. Núcleo do fluxo financeiro do e-commerce.
 
 Métodos principais:
-- `checkout(customerId, paymentMethod)` — exige `Cart` em `RESERVED`. Calcula descontos. Para `CREDIT_CARD`: chama `chargeCard` síncrono e cria `Order` `PAID`. Para `PIX`: chama `createPaymentRequest`, cria `Order` `PENDING` e retorna o código.
+- `checkout(customerId, paymentMethod, savedCardId, cvv)` — exige `Cart` em `RESERVED`. Calcula descontos. Para `CREDIT_CARD`: busca o `SavedCard` pelo id, chama `bankingFacade.chargeCard(cardId, totalAmount, cvv, ...)` síncrono e cria `Order` `PAID`. Para `PIX`: chama `createPaymentRequest`, cria `Order` `PENDING` e retorna o código (parâmetros `savedCardId` e `cvv` são ignorados).
 - `confirmPaidByPix(reference, payerUserId)` — chamado pelo listener quando o `PaymentReceivedEvent` chega. Marca `Order` `PENDING` como `PAID`, consome estoque reservado, marca `Cart` como `CONVERTED`, publica `OrderPaidEvent`.
 - `cancelByPixExpiration(reference)` — chamado pelo listener quando o `PaymentExpiredEvent` chega. Marca `Order` `PENDING` como `CANCELLED`, devolve estoque, marca `Cart` como `CANCELLED`, publica `OrderCancelledEvent`.
 - `cancel(orderId)` — cancelamento manual pelo cliente. Permitido se `status == PAID` (antes do envio) ou `status == PENDING` (cobrança ainda aguardando). Marca como `CANCELLED`, devolve estoque ao `available`. Se estava `PAID`, chama `bankingFacade.issueRefund`. Se estava `PENDING`, chama `bankingFacade.cancelPaymentRequest`. Publica `OrderCancelledEvent`.
@@ -221,6 +240,17 @@ public class DiscountService {
     }
 }
 ```
+
+### `SavedCardService`
+
+Gerencia os cartões salvos pelo cliente. Antes de persistir um cartão, **delega a validação ao banking** via `bankingFacade.verifyCard`, garantindo que o cartão informado realmente existe e está válido.
+
+Métodos principais:
+
+- `registerCard(customerId, cardNumber, cvv, expirationMonth, expirationYear)` — chama `bankingFacade.verifyCard(cardNumber, cvv, expirationMonth, expirationYear)`. Se válido, recebe o `bankingCardId` e persiste um `SavedCard` com `last4Digits = cardNumber.substring(cardNumber.length() - 4)`. Se inválido, propaga a exception lançada pelo banking. **Nunca armazena o número completo nem o CVV.**
+- `listByCustomer(customerId): List<SavedCardResponse>` — lista os cartões salvos do cliente, mostrando só `id`, `last4Digits` e `holderName`.
+- `delete(customerId, savedCardId)` — remove um cartão salvo (sem afetar o cartão no banking).
+- `findByIdAndCustomer(savedCardId, customerId): SavedCard` — usado pelo `OrderService.checkout` pra obter o `bankingCardId` na hora do pagamento. Valida que o cartão pertence ao cliente que está pagando (segurança contra "pagar com cartão alheio").
 
 ### `OrderLifecycleScheduler`
 
@@ -271,10 +301,13 @@ Adicionar uma nova regra é **abrir uma classe nova** que implementa `DiscountRu
 | `DELETE` | `/cart/items/{id}` | Remove item |
 | `POST` | `/cart/reserve` | Reserva o carrinho (transição para `RESERVED`) |
 | `POST` | `/cart/cancel-reservation` | Cancela a reserva |
-| `POST` | `/orders/checkout` | Finaliza o pagamento (body define `paymentMethod`) |
+| `POST` | `/orders/checkout` | Finaliza o pagamento. Body: `{ paymentMethod, savedCardId?, cvv? }`. PIX ignora `savedCardId`/`cvv`; cartão exige ambos. |
 | `GET` | `/orders` | Histórico de pedidos do usuário |
 | `GET` | `/orders/{id}` | Detalhe do pedido |
 | `POST` | `/orders/{id}/cancel` | Cancela e estorna |
+| `POST` | `/cards` | Cadastra um novo cartão. Body: `{ cardNumber, cvv, expirationMonth, expirationYear }`. Valida no banking via `verifyCard`. Armazena somente `bankingCardId` + `last4Digits`. |
+| `GET` | `/cards` | Lista cartões salvos do cliente (id, últimos 4 dígitos, nome do titular) |
+| `DELETE` | `/cards/{id}` | Remove um cartão salvo (não apaga no banking, só desfaz o vínculo local) |
 
 ### Endpoints administrativos (`ECOMMERCE_ADMIN`)
 
@@ -322,19 +355,71 @@ Se um pedido bate múltiplas regras, todos os descontos somam. Cada um vira um `
 
 Pagamento via PIX é assíncrono em duas etapas: o checkout gera um código (cobrança no banking) e o pedido fica em `PENDING`. Quando o cliente paga no banking, o evento `PaymentReceivedEvent` faz o pedido virar `PAID`. Se 30 minutos passarem sem pagamento, o `PaymentExpiredEvent` cancela o pedido automaticamente, devolve o estoque e cancela o carrinho.
 
+## Gestão de cartões salvos
+
+### Cadastro de cartão (executado uma vez, fora do checkout)
+
+```
+1. Cliente preenche formulário no ecommerce:
+     - cardNumber, cvv, expirationMonth, expirationYear
+
+2. POST /cards (ecommerce)
+     → SavedCardService.registerCard(...)
+
+3. SavedCardService chama:
+     Long cardId = bankingFacade.verifyCard(
+         cardNumber, cvv, expirationMonth, expirationYear
+     );
+
+4. Banking faz:
+     - Hash/encripta cardNumber e cvv
+     - Procura CreditCard com numberHash igual
+     - Compara cvvHash
+     - Valida expiração e status (ACTIVE)
+     - Se OK → retorna cardId
+     - Se inválido → lança WrongCvvException / CardNotFoundException / CreditCardBlockedException
+
+5. SavedCardService persiste:
+     SavedCard {
+         customer: ...,
+         bankingCardId: cardId,
+         last4Digits: cardNumber.substring(cardNumber.length() - 4),
+         holderName: opcional
+     }
+
+6. Retorna 201 com SavedCardResponse (id, last4, holderName)
+```
+
+**Importante:** o `cardNumber` e `cvv` **nunca são persistidos** no ecommerce. Eles entram pelo DTO, são repassados ao banking, e descartados da memória ao fim da requisição.
+
+### Listagem de cartões salvos (no momento do pagamento)
+
+```
+1. Cliente clica em "Pagar com cartão" no checkout
+2. GET /cards
+3. Retorna: [
+     { id: 1, last4Digits: "1234", holderName: "Ana Silva" },
+     { id: 2, last4Digits: "5678", holderName: "Ana Silva" }
+   ]
+4. Cliente seleciona um e redigita o CVV
+```
+
 ## Fluxo de checkout
 
 O fluxo se divide em dois caminhos conforme o método de pagamento.
 
 ### Fluxo síncrono — Cartão de crédito
 
+> **Pré-requisito:** o cliente já deve ter cadastrado um cartão via `POST /cards` (ver "Gestão de cartões salvos" abaixo). No checkout, o cliente seleciona um dos cartões salvos pelos últimos 4 dígitos e redigita o CVV.
+
 ```
-1. POST /orders/checkout com paymentMethod = CREDIT_CARD
-2. OrderService.checkout(customerId, CREDIT_CARD) abre @Transactional
+1. POST /orders/checkout com paymentMethod = CREDIT_CARD + savedCardId + cvv
+2. OrderService.checkout(customerId, CREDIT_CARD, savedCardId, cvv) abre @Transactional
 3. Carrega Cart com status RESERVED (ou lança exceção)
 4. Calcula subtotal e aplica descontos (DiscountService.applyAll)
 5. totalAmount = subtotal - sum(discounts)
-6. bankingFacade.chargeCard(userId, totalAmount, "Pedido X", "ORDER-X")
+6. Busca SavedCard pelo savedCardId; pega o cardId (do banking) armazenado
+7. bankingFacade.chargeCard(cardId, totalAmount, cvv, "Pedido X", "ORDER-X")
 7. Se falhar: exceção propaga, rola back, carrinho continua RESERVED
 8. Se OK:
    - Cria Order com status PAID
@@ -428,7 +513,7 @@ Implementação proposta:
 ### Consome de
 
 - **`auth`** (`UserFacade`) — valida `userId` ao criar `Customer`.
-- **`banking`** (`BankingFacade`) — `receivePayment`, `chargeCard`, `issueRefund`.
+- **`banking`** (`BankingFacade`) — `createPaymentRequest`, `cancelPaymentRequest`, `verifyCard`, `chargeCard`, `issueRefund`.
 
 ### Eventos publicados
 
