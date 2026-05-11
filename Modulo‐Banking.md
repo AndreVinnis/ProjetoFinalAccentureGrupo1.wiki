@@ -9,7 +9,7 @@ com.grupo.projeto.banking
 ├── api          ← BankingFacade, BankingFacadeImpl, AccountInfo (público para outros módulos)
 ├── config       ← CompanyAccountInitializer (cria conta MERCHANT no startup)
 ├── controller   ← PixController, AccountController, CardController, InvoiceController, AdminAccountController, AdminBillingController
-├── dto          ← PayPixRequest, PaymentRequestResponse, BalanceResponse, AccountResponse, TransactionResponse, CardResponse, CreditLimitResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
+├── dto          ← PayPixRequest, PaymentRequestResponse, BalanceResponse, AccountResponse, TransactionResponse, CardResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest, CardValidationResponse
 ├── event        ← PaymentReceivedEvent, PaymentExpiredEvent, InvoiceOverdueEvent, InvoicePaidEvent
 ├── exception    ← AccountNotFoundException, InsufficientBalanceException, AccountNotActiveException, PaymentRequestNotFoundException, PaymentRequestNotPayableException
 ├── service      ← AccountService, PixService, TransactionService, CardService, InvoiceService, BillingScheduler
@@ -165,7 +165,6 @@ Métodos principais:
 - `credit(account, amount)` — permitido em `ACTIVE` e `RESTRICTED` (bloqueado só em `BLOCKED`).
 - `applyOverdueRestriction(account, card)` — *futuro* (módulo de invoice).
 - `releaseOverdueRestriction(account, card)` — *futuro* (módulo de invoice).
-- `refund(toUserId, amount, reference, description)` — debita da MERCHANT e credita o cliente. Usado em estornos de pedido cancelado.
 
 ### `PixService`
 
@@ -189,6 +188,7 @@ Operações no cartão.
 
 Métodos principais:
 - `createCardForAccount(account)` — cria cartão de fábrica
+- `validateCard(cardNumber, cvv, expirationDate): CardValidationResponse` — valida os dados do cartão e retorna um identificador seguro para uso pelo ecommerce
 - `chargeCard(userId, amount, description, reference)` — registra compra, decrementa limite, vincula à fatura aberta
 - `blockCard(cardId)` / `unblockCard(cardId)`
 
@@ -218,7 +218,6 @@ Componente que agenda a execução diária do ciclo de cobrança. Ver seção [E
 | `POST` | `/banking/accounts/me/deposit` | Depósito (simula caixa eletrônico) |
 | `GET` | `/banking/accounts/me/transactions` | Extrato (paginado) |
 | `GET` | `/banking/cards/me` | Dados do cartão |
-| `GET` | `/banking/cards/me/limit` | Limite disponível |
 | `GET` | `/banking/cards/me/purchases` | Compras do cartão |
 | `GET` | `/banking/invoices/current` | Fatura aberta |
 | `GET` | `/banking/invoices` | Histórico de faturas |
@@ -244,20 +243,28 @@ Todos protegidos com `@PreAuthorize("hasRole('BANKING_ADMIN')")`.
 ```java
 public interface BankingFacade {
     BigDecimal getBalance(Long userId);
-    String createPaymentRequest(BigDecimal amount, String description, String reference);
-    void chargeCard(Long userId, BigDecimal amount, String description, String reference);
-    void issueRefund(Long toUserId, BigDecimal amount, String description);
-    void cancelPaymentRequest(String code);
     AccountInfo getAccountInfo(Long userId);
+
+    // --- PIX ---
+    String createPaymentRequest(BigDecimal amount, String description, String reference);
+    void cancelPaymentRequest(String code);
+
+    // --- Cartão de crédito ---
+    CardValidationResponse verifyCard(String cardNumber, String cvv, int expirationMonth, int expirationYear);
+    void chargeCard(Long cardId, BigDecimal amount, String cvv, String description, String reference);
+
+    // --- Estorno ---
+    void issueRefund(Long toUserId, BigDecimal amount, String reference, String description);
 }
 ```
 
 | Método | Comportamento interno |
 |---|---|
 | `createPaymentRequest` | Cria uma `PaymentRequest` com status `PENDING`, recipient = `MERCHANT`, expirando em 30 minutos. **Não move dinheiro** ainda — só gera o código. Retorna o código para o ecommerce mostrar ao usuário. |
-| `chargeCard` | Cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). Síncrono. |
-| `issueRefund` | Exposição pública do refund. Chamado pelo ecommerce. |
 | `cancelPaymentRequest` | Marca uma `PaymentRequest` `PENDING` como `CANCELLED`. Usado se o pedido for cancelado antes do pagamento. |
+| `verifyCard` | Recebe número, CVV e validade fornecidos pelo cliente no momento do **cadastro do cartão no ecommerce**. Valida que existe um `CreditCard` no banco com esses dados (compara hashes), confere expiração e status. Retorna o `cardId` se válido, lança exception se inválido. **Não move dinheiro.** É a porta para o ecommerce registrar um cartão sem precisar armazenar o número completo. |
+| `chargeCard` | Recebe `cardId` (já validado e armazenado no ecommerce) + CVV (digitado pelo usuário na hora da compra). Re-valida o CVV, checa limite e status do cartão, cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). Publica `PaymentReceivedEvent` ao final. Síncrono. |
+| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente. Usado para estorno de pedidos cancelados. Sempre via PIX. |
 
 `AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
 
