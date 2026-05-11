@@ -25,9 +25,18 @@ Representa o usuário enquanto cliente do e-commerce. Vinculado ao `User` do `au
 |---|---|---|
 | `id` | `Long` | Identificador |
 | `userId` | `Long` | Referência ao `User` do auth |
+| `quantityPurchases` | `int` | Soma do total de compras |
 | `shippingAddress` | `String` | Endereço de entrega |
 | `phone` | `String` | Telefone |
 | `createdAt` | `Instant` | Data de criação |
+
+### `CustomerTier` (enum)
+
+| Valor | Benefícios |
+|---|---|
+| `BRONZE` | Sem benefícios |
+| `SILVER` | 5% de desconto em pagamentos PIX |
+| `GOLD` | 10% de desconto em pagamentos PIX + 5% de cashback em pagamentos no cartão |
 
 ### `Category`
 
@@ -151,7 +160,10 @@ Cada desconto aplicado a um pedido vira um registro auditável.
 
 ### `CustomerService`
 
-Gerencia a entidade `Customer`. Métodos: `createCustomer(userId, address, phone)`, `findByUserId(userId)`.
+Gerencia a entidade `Customer`. Métodos: `createCustomer(userId, address, phone)`, `findByUserId(userId)`. Também gerencia progressão de categoria do cliente baseada na quantidade de compras concluídas.
+
+- `incrementCompletedOrders(customerId)` — incrementa contador e recalcula tier
+- `recalculateTier(customer)` — aplica regras BRONZE/SILVER/GOLD
 
 ### `CategoryService`
 
@@ -222,7 +234,7 @@ Implementa o **Strategy pattern**: cada regra é uma classe que implementa `Disc
 
 ```java
 public interface DiscountRule {
-    Optional<DiscountApplication> apply(List<CartItem> items);
+    Optional<DiscountApplication> apply(Customer customer, List<CartItem> items, PaymentMethod paymentMethod);
 }
 
 public record DiscountApplication(String ruleName, String description, BigDecimal amount) {}
