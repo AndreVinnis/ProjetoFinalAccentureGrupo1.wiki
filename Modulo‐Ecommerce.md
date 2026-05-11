@@ -26,6 +26,7 @@ Representa o usuário enquanto cliente do e-commerce. Vinculado ao `User` do `au
 | `id` | `Long` | Identificador |
 | `userId` | `Long` | Referência ao `User` do auth |
 | `quantityPurchases` | `int` | Soma do total de compras |
+| `tier` | `CustomerTier` | Tier do cliente |
 | `shippingAddress` | `String` | Endereço de entrega |
 | `phone` | `String` | Telefone |
 | `createdAt` | `Instant` | Data de criação |
