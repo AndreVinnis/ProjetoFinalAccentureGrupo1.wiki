@@ -9,7 +9,7 @@ com.grupo.projeto.banking
 ├── api          ← BankingFacade, BankingFacadeImpl, AccountInfo (público para outros módulos)
 ├── config       ← CompanyAccountInitializer (cria conta MERCHANT no startup)
 ├── controller   ← PixController, AccountController, CardController, InvoiceController, AdminAccountController, AdminBillingController
-├── dto          ← PayPixRequest, PaymentRequestResponse, BalanceResponse, AccountResponse, TransactionResponse, CardResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
+├── dto          ← PayPixRequest, PaymentRequestResponse, BalanceResponse, AccountResponse, TransactionResponse, CardResponse, CreditLimitResponse, InvoiceResponse, DepositRequest, PayInvoiceRequest
 ├── event        ← PaymentReceivedEvent, PaymentExpiredEvent, InvoiceOverdueEvent, InvoicePaidEvent
 ├── exception    ← AccountNotFoundException, InsufficientBalanceException, AccountNotActiveException, PaymentRequestNotFoundException, PaymentRequestNotPayableException
 ├── service      ← AccountService, PixService, TransactionService, CardService, InvoiceService, BillingScheduler
@@ -218,6 +218,7 @@ Componente que agenda a execução diária do ciclo de cobrança. Ver seção [E
 | `POST` | `/banking/accounts/me/deposit` | Depósito (simula caixa eletrônico) |
 | `GET` | `/banking/accounts/me/transactions` | Extrato (paginado) |
 | `GET` | `/banking/cards/me` | Dados do cartão |
+| `GET` | `/banking/cards/me/limit` | Limite disponível |
 | `GET` | `/banking/cards/me/purchases` | Compras do cartão |
 | `GET` | `/banking/invoices/current` | Fatura aberta |
 | `GET` | `/banking/invoices` | Histórico de faturas |
