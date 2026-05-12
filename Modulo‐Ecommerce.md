@@ -218,7 +218,8 @@ Métodos principais:
 Orquestra checkout, confirmação de pagamento PIX e cancelamento. Núcleo do fluxo financeiro do e-commerce.
 
 Métodos principais:
-- `checkout(customerId, paymentMethod, savedCardId, cvv)` — exige `Cart` em `RESERVED`. Calcula descontos. Para `CREDIT_CARD`: busca o `SavedCard` pelo id, chama `bankingFacade.chargeCard(cardId, totalAmount, cvv, ...)` síncrono e cria `Order` `PAID`. Para `PIX`: chama `createPaymentRequest`, cria `Order` `PENDING` e retorna o código (parâmetros `savedCardId` e `cvv` são ignorados).
+- `checkoutPix(customerId)` — exige `Cart` em `RESERVED`. Calcula descontos, chama `bankingFacade.createPaymentRequest(totalAmount, ...)`, cria `Order` `PENDING` e retorna `{ orderId, code, expiresAt }`. O carrinho continua em `RESERVED` (estoque ainda não é consumido); a confirmação fica a cargo de `confirmPaidByPix` (via listener) ou `cancelByPixExpiration` (via listener de expiração).
+- `checkoutCard(customerId, savedCardId, cvv)` — exige `Cart` em `RESERVED`. Calcula descontos, busca o `SavedCard` pelo id (validando que pertence ao cliente), chama `bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, ...)` de forma síncrona. Em caso de sucesso cria `Order` `PAID`, consome o estoque reservado, marca o `Cart` como `CONVERTED` e publica `OrderPaidEvent`. Em caso de falha do banking, a exceção propaga e o `@Transactional` faz rollback — o carrinho permanece em `RESERVED` para nova tentativa.
 - `confirmPaidByPix(reference, payerUserId)` — chamado pelo listener quando o `PaymentReceivedEvent` chega. Marca `Order` `PENDING` como `PAID`, consome estoque reservado, marca `Cart` como `CONVERTED`, publica `OrderPaidEvent`.
 - `cancelByPixExpiration(reference)` — chamado pelo listener quando o `PaymentExpiredEvent` chega. Marca `Order` `PENDING` como `CANCELLED`, devolve estoque, marca `Cart` como `CANCELLED`, publica `OrderCancelledEvent`.
 - `cancel(orderId)` — cancelamento manual pelo cliente. Permitido se `status == PAID` (antes do envio) ou `status == PENDING` (cobrança ainda aguardando). Marca como `CANCELLED`, devolve estoque ao `available`. Se estava `PAID`, chama `bankingFacade.issueRefund`. Se estava `PENDING`, chama `bankingFacade.cancelPaymentRequest`. Publica `OrderCancelledEvent`.
@@ -250,7 +251,7 @@ Métodos principais:
 - `registerCard(customerId, cardNumber, cvv, expirationMonth, expirationYear)` — chama `bankingFacade.verifyCard(cardNumber, cvv, expirationMonth, expirationYear)`. Se válido, recebe o `bankingCardId` e persiste um `SavedCard` com `last4Digits = cardNumber.substring(cardNumber.length() - 4)`. Se inválido, propaga a exception lançada pelo banking. **Nunca armazena o número completo nem o CVV.**
 - `listByCustomer(customerId): List<SavedCardResponse>` — lista os cartões salvos do cliente, mostrando só `id`, `last4Digits` e `holderName`.
 - `delete(customerId, savedCardId)` — remove um cartão salvo (sem afetar o cartão no banking).
-- `findByIdAndCustomer(savedCardId, customerId): SavedCard` — usado pelo `OrderService.checkout` pra obter o `bankingCardId` na hora do pagamento. Valida que o cartão pertence ao cliente que está pagando (segurança contra "pagar com cartão alheio").
+- `findByIdAndCustomer(savedCardId, customerId): SavedCard` — usado pelo `OrderService.checkoutCard` pra obter o `bankingCardId` na hora do pagamento. Valida que o cartão pertence ao cliente que está pagando (segurança contra "pagar com cartão alheio").
 
 ### `OrderLifecycleScheduler`
 
@@ -301,7 +302,8 @@ Adicionar uma nova regra é **abrir uma classe nova** que implementa `DiscountRu
 | `DELETE` | `/cart/items/{id}` | Remove item |
 | `POST` | `/cart/reserve` | Reserva o carrinho (transição para `RESERVED`) |
 | `POST` | `/cart/cancel-reservation` | Cancela a reserva |
-| `POST` | `/orders/checkout` | Finaliza o pagamento. Body: `{ paymentMethod, savedCardId?, cvv? }`. PIX ignora `savedCardId`/`cvv`; cartão exige ambos. |
+| `POST` | `/orders/checkout/pix` | Finaliza o pagamento via PIX. Sem body. Resposta: `{ orderId, code, expiresAt }`. |
+| `POST` | `/orders/checkout/card` | Finaliza o pagamento no cartão de crédito. Body: `{ savedCardId, cvv }`. Síncrono — retorna o `Order` já `PAID` ou propaga a exceção do banking. |
 | `GET` | `/orders` | Histórico de pedidos do usuário |
 | `GET` | `/orders/{id}` | Detalhe do pedido |
 | `POST` | `/orders/{id}/cancel` | Cancela e estorna |
@@ -413,23 +415,23 @@ O fluxo se divide em dois caminhos conforme o método de pagamento.
 > **Pré-requisito:** o cliente já deve ter cadastrado um cartão via `POST /cards` (ver "Gestão de cartões salvos" abaixo). No checkout, o cliente seleciona um dos cartões salvos pelos últimos 4 dígitos e redigita o CVV.
 
 ```
-1. POST /orders/checkout com paymentMethod = CREDIT_CARD + savedCardId + cvv
-2. OrderService.checkout(customerId, CREDIT_CARD, savedCardId, cvv) abre @Transactional
+1. POST /orders/checkout/card com body { savedCardId, cvv }
+2. OrderService.checkoutCard(customerId, savedCardId, cvv) abre @Transactional
 3. Carrega Cart com status RESERVED (ou lança exceção)
 4. Calcula subtotal e aplica descontos (DiscountService.applyAll)
 5. totalAmount = subtotal - sum(discounts)
-6. Busca SavedCard pelo savedCardId; pega o cardId (do banking) armazenado
-7. bankingFacade.chargeCard(cardId, totalAmount, cvv, "Pedido X", "ORDER-X")
-7. Se falhar: exceção propaga, rola back, carrinho continua RESERVED
-8. Se OK:
+6. savedCardService.findByIdAndCustomer(savedCardId, customerId) → pega o bankingCardId
+7. bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, "Pedido X", "ORDER-X")
+8. Se falhar: exceção propaga, rola back, carrinho continua RESERVED
+9. Se OK:
    - Cria Order com status PAID
    - Copia itens para OrderItem (snapshot)
    - Salva OrderDiscount para cada desconto
    - productService.consumeReserved para cada item
    - Marca Cart como CONVERTED
    - Publica OrderPaidEvent
-9. Commit
-10. Listener AFTER_COMMIT publica no RabbitMQ → e-mail de confirmação
+10. Commit
+11. Listener AFTER_COMMIT publica no RabbitMQ → e-mail de confirmação
 ```
 
 ### Fluxo assíncrono — PIX
@@ -437,8 +439,8 @@ O fluxo se divide em dois caminhos conforme o método de pagamento.
 **Etapa 1: geração do código**
 
 ```
-1. POST /orders/checkout com paymentMethod = PIX
-2. OrderService.checkout(customerId, PIX) abre @Transactional
+1. POST /orders/checkout/pix (sem body)
+2. OrderService.checkoutPix(customerId) abre @Transactional
 3. Carrega Cart com status RESERVED
 4. Calcula subtotal e aplica descontos
 5. totalAmount = subtotal - sum(discounts)
