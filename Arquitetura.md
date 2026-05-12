@@ -10,7 +10,7 @@ A aplicação é um **monolito modular**: uma única aplicação Spring Boot org
 
 A primeira proposta considerada foi uma arquitetura de microserviços com API Gateway, Eureka, serviço bancário, serviço de e-commerce e worker de e-mail. Optamos por monolito modular pelos seguintes motivos:
 
-- **Prazo de 11 dias** é curto para 5 serviços com toda a infraestrutura necessária (gateway, service discovery, comunicação inter-serviços, transações distribuídas).
+- **Prazo de 15 dias** é curto para 5 serviços com toda a infraestrutura necessária (gateway, service discovery, comunicação inter-serviços, transações distribuídas).
 - **Restrição de não usar Docker** torna o setup de múltiplos serviços operacionalmente custoso.
 - **Transação de checkout** (debitar saldo + criar pedido + decrementar estoque) é trivialmente atômica em monolito (uma única `@Transactional`), enquanto em microserviços exigiria saga ou compensação.
 - O monolito modular **preserva a separação de contextos** e mantém a porta aberta para extração futura em microserviços, sem o custo inicial.
@@ -103,18 +103,22 @@ O usuário faz login uma única vez via `POST /auth/login` e recebe um JWT conte
 
 ## Fluxo de checkout (caso crítico)
 
-Exemplo de como os mecanismos se combinam no fluxo mais importante do sistema:
+Exemplo de como os mecanismos se combinam no fluxo mais importante do sistema. O checkout tem dois caminhos — síncrono (cartão de crédito) e assíncrono (PIX). Usamos o caminho do cartão para ilustrar, por ser o mais direto.
 
-1. `POST /api/orders/checkout` chega no `ecommerce.OrderController`.
-2. `OrderService.checkout(userId)` inicia uma transação `@Transactional`.
-3. Carrega o `Cart` do usuário e valida itens (existência, reserva e estoque).
-4. Calcula o total.
-5. Chama `bankingFacade.debit(userId, total, "ORDER-{id}")`. Se saldo insuficiente, exceção propaga e tudo rola back.
-6. Cria o `Order` com status `PAID`, copia itens para `OrderItem` (snapshot de nome/preço).
-7. Decrementa o estoque dos produtos.
-8. Limpa o `Cart`.
-9. Publica `OrderPaidEvent` via `ApplicationEventPublisher`.
-10. Commit da transação.
-11. Listener `@TransactionalEventListener(AFTER_COMMIT)` publica mensagem na fila do RabbitMQ.
-12. `EmailWorker` consome em background e envia o e-mail via SMTP.
-13. Response 200 com o pedido retorna ao usuário.
+1. `POST /api/orders/checkout/card` chega no `ecommerce.OrderController` com body `{ savedCardId, cvv }`.
+2. `OrderService.checkoutCard(customerId, savedCardId, cvv)` inicia uma transação `@Transactional`.
+3. Carrega o `Cart` do usuário e valida que está em `RESERVED`.
+4. Calcula o `subtotal`, aplica descontos via `DiscountService.applyAll` e obtém `totalAmount`.
+5. `savedCardService.findByIdAndCustomer(...)` valida que o cartão pertence ao cliente e devolve o `bankingCardId`.
+6. Chama `bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, ...)`. Se o cartão for recusado, exceção propaga e tudo rola back.
+7. Cria o `Order` com status `PAID`, copia itens para `OrderItem` (snapshot de nome/preço).
+8. Persiste um `OrderDiscount` para cada desconto aplicado.
+9. `productService.consumeReserved(...)` para cada item — decrementa `totalStock` e `reservedStock`.
+10. Marca o `Cart` como `CONVERTED`.
+11. Publica `OrderPaidEvent` via `ApplicationEventPublisher`.
+12. Commit da transação.
+13. Listener `@TransactionalEventListener(AFTER_COMMIT)` publica mensagem na fila do RabbitMQ.
+14. `EmailWorker` consome em background e envia o e-mail via SMTP.
+15. Response 200 com o pedido retorna ao usuário.
+
+O caminho do PIX (`POST /api/orders/checkout/pix` → `OrderService.checkoutPix`) é estruturalmente parecido até o passo 4, mas em vez de debitar o cartão chama `bankingFacade.createPaymentRequest(...)` e devolve um `code` ao cliente; o `Order` nasce `PENDING`, o `Cart` continua `RESERVED` e a confirmação acontece depois via `PaymentReceivedEvent` (ou `PaymentExpiredEvent`).
