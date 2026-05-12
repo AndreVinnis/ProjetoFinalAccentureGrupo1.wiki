@@ -92,7 +92,7 @@ Registra cada e-mail processado, para auditoria e visualização administrativa.
 
 ### `NotificationListener`
 
-Uma única classe com vários métodos `@TransactionalEventListener(phase = AFTER_COMMIT)`. O `AFTER_COMMIT` garante que o e-mail só é enfileirado se a transação que gerou o evento foi salva com sucesso (ex: se o `OrderService.checkout` falhar e fizer rollback, o e-mail não é disparado).
+Uma única classe com vários métodos `@TransactionalEventListener(phase = AFTER_COMMIT)`. O `AFTER_COMMIT` garante que o e-mail só é enfileirado se a transação que gerou o evento foi salva com sucesso (ex: se `OrderService.checkoutCard` ou `checkoutPix` falhar e fizer rollback, o e-mail não é disparado).
 
 ```java
 @Component
