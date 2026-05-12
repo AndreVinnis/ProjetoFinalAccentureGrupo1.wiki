@@ -79,9 +79,8 @@ Adotadas desde o início para preservar a separação de contextos:
 
 O usuário tem **uma única identidade** (`User`, no módulo `auth`) e **facetas próprias** em cada contexto:
 
-- **`User`** (módulo `auth`) — identidade e autenticação. Campos: `id`, `name`, `email`, `passwordHash`, `roles` (`Set<Role>`).
+- **`User`** (módulo `auth`) — identidade e autenticação. Campos: `id`, `name`, `email`, `passwordHash`,  `cpf`, `birthDate`, `roles` (`Set<Role>`).
 - **`Customer`** (módulo `ecommerce`) — representação no e-commerce. Campos próprios: `shippingAddress`, `phone`, etc. Referencia o `User` via `userId`.
-- **`AccountHolder`** (módulo `banking`) — representação como correntista. Campos próprios: `cpf`, `birthDate`, etc. Referencia o `User` via `userId`. Possui uma `Account` associada.
 
 ### Roles e controle de acesso
 
