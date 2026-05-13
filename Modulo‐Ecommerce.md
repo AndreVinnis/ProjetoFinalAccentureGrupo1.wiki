@@ -11,7 +11,7 @@ com.grupo.projeto.ecommerce
 ├── service      ← CustomerService, CategoryService, ProductService, CartService, OrderService, SavedCardService, DiscountService, OrderLifecycleScheduler
 ├── repository   ← CustomerRepository, CategoryRepository, ProductRepository, CartRepository, CartItemRepository, OrderRepository, OrderItemRepository, OrderDiscountRepository, SavedCardRepository
 ├── domain       ← Customer, Category, Product, Cart, CartItem, Order, OrderItem, OrderDiscount, SavedCard + enums
-├── discount     ← DiscountRule (interface), OrderTotalDiscountRule, CategoryQuantityDiscountRule, DiscountApplication
+├── discount     ← DiscountRule (interface), DiscountApplication
 └── listener     ← UserRegisteredListener, PaymentReceivedListener, PaymentExpiredListener
 ```
 
