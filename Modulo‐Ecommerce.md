@@ -75,7 +75,7 @@ Carrinho de compras. Funciona como uma **máquina de estado** com quatro fases.
 |---|---|---|
 | `id` | `Long` | Identificador |
 | `customerId` | `Long` | Cliente dono do carrinho |
-| `status` | `CartStatus` | `ACTIVE`, `RESERVED`, `CONVERTED` ou `CANCELLED` |
+| `status` | `CartStatus` | `ACTIVE`, `RESERVED` |
 | `createdAt` | `Instant` | Data de criação |
 | `reservedAt` | `Instant` | Quando virou `RESERVED` |
 
