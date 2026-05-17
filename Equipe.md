@@ -18,11 +18,5 @@ Abaixo estão os integrantes que participaram do desenvolvimento do Projeto Fina
 ## 🎓 Sobre a Academia
 Este grupo foi formado durante a **Academia Java da Accenture**, onde trabalhamos sob metodologias ágeis para entregar uma solução completa de E-commerce integrada a serviços financeiros em apenas 11 dias.
 
-### 🛠️ Contribuições Individuais
-*   **André:** Implementação do fluxo de autenticação JWT e lógica de permissões.
-*   **Integrante 2:** Configuração do broker RabbitMQ para notificações.
-*   **Integrante 3:** Arquitetura das entidades de conta e transações bancárias.
-*   **Integrante 4:** Scripts de migração de banco de dados e pipeline CI/CD.
-
 ---
 [⬅ Voltar para a Home](Home)
