@@ -14,10 +14,6 @@
 * [Modulo-Ecommerce |🛒](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Ecommerce)
 * [Mensageria | ✉️ Integração RabbitMQ](https://github.com/AndreVinnis/ProjetoFinalAccentureGrupo1/wiki/Modulo‐Mensageria)
 
-### 🚀 Execução
-* [[Setup|⚙️ Guia de Instalação]]
-* [[API-Endpoints|📖 Endpoints da API]]
-
 ---
 > 📅 **Prazo:** 15 dias
 > ☕ **Java 21 + Spring**
