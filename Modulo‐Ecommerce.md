@@ -11,7 +11,7 @@ com.grupo.projeto.ecommerce
 ├── service      ← CustomerService, CategoryService, ProductService, CartService, OrderService, SavedCardService, DiscountService, OrderLifecycleScheduler
 ├── repository   ← CustomerRepository, CategoryRepository, ProductRepository, CartRepository, CartItemRepository, OrderRepository, OrderItemRepository, OrderDiscountRepository, SavedCardRepository
 ├── domain       ← Customer, Category, Product, Cart, CartItem, Order, OrderItem, OrderDiscount, SavedCard + enums
-├── discount     ← DiscountRule (interface), DiscountApplication
+├── discount     ← DiscountRule (interface), OrderTotalDiscountRule, CategoryQuantityDiscountRule, DiscountApplication
 └── listener     ← UserRegisteredListener, PaymentReceivedListener, PaymentExpiredListener
 ```
 
@@ -75,7 +75,7 @@ Carrinho de compras. Funciona como uma **máquina de estado** com quatro fases.
 |---|---|---|
 | `id` | `Long` | Identificador |
 | `customerId` | `Long` | Cliente dono do carrinho |
-| `status` | `CartStatus` | `ACTIVE`, `RESERVED` |
+| `status` | `CartStatus` | `ACTIVE`, `RESERVED`, `CONVERTED` ou `CANCELLED` |
 | `createdAt` | `Instant` | Data de criação |
 | `reservedAt` | `Instant` | Quando virou `RESERVED` |
 
@@ -219,10 +219,11 @@ Orquestra checkout, confirmação de pagamento PIX e cancelamento. Núcleo do fl
 
 Métodos principais:
 - `checkoutPix(customerId)` — exige `Cart` em `RESERVED`. Calcula descontos, chama `bankingFacade.createPaymentRequest(totalAmount, ...)`, cria `Order` `PENDING` e retorna `{ orderId, code, expiresAt }`. O carrinho continua em `RESERVED` (estoque ainda não é consumido); a confirmação fica a cargo de `confirmPaidByPix` (via listener) ou `cancelByPixExpiration` (via listener de expiração).
-- `checkoutCard(customerId, savedCardId, cvv)` — exige `Cart` em `RESERVED`. Calcula descontos, busca o `SavedCard` pelo id (validando que pertence ao cliente), chama `bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, ...)` de forma síncrona. Em caso de sucesso cria `Order` `PAID`, consome o estoque reservado, marca o `Cart` como `CONVERTED` e publica `OrderPaidEvent`. Em caso de falha do banking, a exceção propaga e o `@Transactional` faz rollback — o carrinho permanece em `RESERVED` para nova tentativa.
+- `checkoutCard(customerId, savedCardId, cvv, installments)` — exige `Cart` em `RESERVED`. Aceita `installments` de **1 a 12** (default 1). Busca o `SavedCard` pelo id (validando que pertence ao cliente) e chama `bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, descricao, "ORDER-X", installments)` de forma síncrona. Em caso de sucesso cria `Order` `PAID`, consome o estoque reservado, marca o `Cart` como `CONVERTED`, aplica cashback de 5% via `bankingFacade.applyCashback` se o cliente for `GOLD`, e publica `OrderPaidEvent`. Em caso de falha do banking, a exceção propaga e o `@Transactional` faz rollback — o carrinho permanece em `RESERVED` para nova tentativa.
+- `listCardInstallments(customerEmail): List<InstallmentOptionResponse>` — simula as opções de parcelamento para o carrinho atual. Retorna 12 itens (de 1x a 12x), cada um com `{ installments, installmentAmount, totalAmount, label }`. O `installmentAmount` é simulado com `RoundingMode.HALF_EVEN` apenas para exibição; o cálculo real das parcelas é feito pelo banking no `chargeCard`. O label é `"A vista - R$ X"` para 1x e `"Nx de R$ Y sem juros"` para N > 1.
 - `confirmPaidByPix(reference, payerUserId)` — chamado pelo listener quando o `PaymentReceivedEvent` chega. Marca `Order` `PENDING` como `PAID`, consome estoque reservado, marca `Cart` como `CONVERTED`, publica `OrderPaidEvent`.
 - `cancelByPixExpiration(reference)` — chamado pelo listener quando o `PaymentExpiredEvent` chega. Marca `Order` `PENDING` como `CANCELLED`, devolve estoque, marca `Cart` como `CANCELLED`, publica `OrderCancelledEvent`.
-- `cancel(orderId)` — cancelamento manual pelo cliente. Permitido se `status == PAID` (antes do envio) ou `status == PENDING` (cobrança ainda aguardando). Marca como `CANCELLED`, devolve estoque ao `available`. Se estava `PAID`, chama `bankingFacade.issueRefund`. Se estava `PENDING`, chama `bankingFacade.cancelPaymentRequest`. Publica `OrderCancelledEvent`.
+- `cancel(orderId, customerEmail)` — cancelamento manual pelo cliente. Permitido se `status == PAID` (antes do envio) ou `status == PENDING` (cobrança ainda aguardando). Marca como `CANCELLED`, devolve estoque. Se estava `PENDING`, chama `bankingFacade.cancelPaymentRequest` (sem movimento financeiro). Se estava `PAID`, delega para `refundPaidOrder`: pagamentos em **PIX** chamam `bankingFacade.issueRefund` (PIX integral, valor total do pedido); pagamentos no **cartão de crédito** chamam `bankingFacade.cancelCardPurchase`, que cancela as parcelas no banking e devolve via PIX **apenas o que o cliente já tinha pago em fatura** (pode ser zero, se a 1ª fatura ainda estiver aberta). Publica `OrderCancelledEvent` com `refundIssued = (valorEstornado > 0)`.
 - `transitionToShipped(order)` / `transitionToDelivered(order)` — chamados pelo scheduler.
 
 ### `DiscountService`
@@ -303,7 +304,8 @@ Adicionar uma nova regra é **abrir uma classe nova** que implementa `DiscountRu
 | `POST` | `/cart/reserve` | Reserva o carrinho (transição para `RESERVED`) |
 | `POST` | `/cart/cancel-reservation` | Cancela a reserva |
 | `POST` | `/orders/checkout/pix` | Finaliza o pagamento via PIX. Sem body. Resposta: `{ orderId, code, expiresAt }`. |
-| `POST` | `/orders/checkout/card` | Finaliza o pagamento no cartão de crédito. Body: `{ savedCardId, cvv }`. Síncrono — retorna o `Order` já `PAID` ou propaga a exceção do banking. |
+| `POST` | `/orders/checkout/card` | Finaliza o pagamento no cartão de crédito. Body: `{ savedCardId, cvv, installments }` (`installments` opcional, 1-12, default 1). Síncrono — retorna o `Order` já `PAID` ou propaga a exceção do banking. |
+| `GET` | `/orders/checkout/card/installments` | Lista as opções de parcelamento (1x a 12x) simuladas sobre o subtotal do carrinho atual. Útil para o front exibir o seletor de parcelas. |
 | `GET` | `/orders` | Histórico de pedidos do usuário |
 | `GET` | `/orders/{id}` | Detalhe do pedido |
 | `POST` | `/orders/{id}/cancel` | Cancela e estorna |
@@ -349,9 +351,10 @@ Se um pedido bate múltiplas regras, todos os descontos somam. Cada um vira um `
 ### Cancelamento e estorno
 
 - Cliente pode cancelar pedido se `status == PAID` (antes do envio) ou `status == PENDING` (cobrança PIX ainda não paga).
-- Em pedidos `PAID`: dispara `bankingFacade.issueRefund(userId, totalAmount, "Estorno do pedido ORDER-X")`. Estorno via PIX, da empresa para o cliente.
-- Em pedidos `PENDING`: dispara `bankingFacade.cancelPaymentRequest(code)`. Como não houve movimentação de dinheiro, não há estorno — só cancelamento da cobrança.
-- Em ambos os casos, o estoque é devolvido ao `availableStock` e o `Cart` vira `CANCELLED`.
+- Em pedidos `PENDING`: dispara `bankingFacade.cancelPaymentRequest("ORDER-X")`. Como não houve movimentação de dinheiro, não há estorno — só cancelamento da cobrança.
+- Em pedidos `PAID` via **PIX**: dispara `bankingFacade.issueRefund(userId, totalAmount, "ORDER-X", ...)`. PIX integral da empresa para o cliente.
+- Em pedidos `PAID` via **cartão de crédito**: dispara `bankingFacade.cancelCardPurchase("ORDER-X", ...)`. **Não emite mais um PIX integral.** O banking apaga as parcelas das faturas, devolve `availableLimit` na parte não paga e devolve via PIX apenas a parte que o cliente já havia quitado em fatura (que pode ser zero). O `OrderCancelledEvent` carrega `refundIssued = true` se algum valor foi estornado em PIX, e `refundIssued = false` se o cancelamento se resolveu integralmente no limite do cartão.
+- Em todos os casos, o estoque é devolvido (`releaseReservation` para `PENDING`, `restock` para `PAID`) e o `Cart` é tratado conforme a situação.
 
 ### Fluxo PIX assíncrono e expiração
 
@@ -415,23 +418,26 @@ O fluxo se divide em dois caminhos conforme o método de pagamento.
 > **Pré-requisito:** o cliente já deve ter cadastrado um cartão via `POST /cards` (ver "Gestão de cartões salvos" abaixo). No checkout, o cliente seleciona um dos cartões salvos pelos últimos 4 dígitos e redigita o CVV.
 
 ```
-1. POST /orders/checkout/card com body { savedCardId, cvv }
-2. OrderService.checkoutCard(customerId, savedCardId, cvv) abre @Transactional
-3. Carrega Cart com status RESERVED (ou lança exceção)
-4. Calcula subtotal e aplica descontos (DiscountService.applyAll)
-5. totalAmount = subtotal - sum(discounts)
-6. savedCardService.findByIdAndCustomer(savedCardId, customerId) → pega o bankingCardId
-7. bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, "Pedido X", "ORDER-X")
-8. Se falhar: exceção propaga, rola back, carrinho continua RESERVED
-9. Se OK:
-   - Cria Order com status PAID
+1. (Opcional) GET /orders/checkout/card/installments → front exibe seletor 1x..12x
+2. POST /orders/checkout/card com body { savedCardId, cvv, installments }
+   - installments é opcional; default = 1 (à vista). Aceita 1..12.
+3. OrderService.checkoutCard(customerId, savedCardId, cvv, installments) abre @Transactional
+4. Valida installments (1..12)
+5. Carrega Cart com status RESERVED (ou lança exceção)
+6. Calcula subtotal e (no fluxo atual) totalAmount = subtotal
+7. savedCardService.findByIdAndCustomer(savedCardId, customerId) → pega o bankingCardId
+8. bankingFacade.chargeCard(bankingCardId, totalAmount, cvv, "...", "ORDER-X", installments)
+   → Banking cria 1 CardPurchase (à vista) ou N CardPurchases (parcelado), todos com a mesma reference e installmentGroupId, distribuídos pelas faturas dos próximos N meses
+9. Se falhar: exceção propaga, rola back, carrinho continua RESERVED
+10. Se OK:
+   - Cria Order com status PAID (paidAt = now)
    - Copia itens para OrderItem (snapshot)
-   - Salva OrderDiscount para cada desconto
+   - Aplica cashback de 5% via bankingFacade.applyCashback se o cliente for GOLD
    - productService.consumeReserved para cada item
    - Marca Cart como CONVERTED
    - Publica OrderPaidEvent
-10. Commit
-11. Listener AFTER_COMMIT publica no RabbitMQ → e-mail de confirmação
+11. Commit
+12. Listener AFTER_COMMIT publica no RabbitMQ → e-mail de confirmação
 ```
 
 ### Fluxo assíncrono — PIX
@@ -515,7 +521,7 @@ Implementação proposta:
 ### Consome de
 
 - **`auth`** (`UserFacade`) — valida `userId` ao criar `Customer`.
-- **`banking`** (`BankingFacade`) — `createPaymentRequest`, `cancelPaymentRequest`, `verifyCard`, `chargeCard`, `issueRefund`.
+- **`banking`** (`BankingFacade`) — `createPaymentRequest`, `cancelPaymentRequest`, `verifyCard`, `chargeCard` (à vista e parcelado), `cancelCardPurchase` (estorno de pedidos pagos no cartão), `issueRefund` (estorno de pedidos PIX e da parte já paga de parceladas), `applyCashback` (5% para clientes `GOLD`).
 
 ### Eventos publicados
 
