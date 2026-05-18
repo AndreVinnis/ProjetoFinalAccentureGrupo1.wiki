@@ -66,23 +66,28 @@ Cada movimentação na conta gera uma transação imutável, com `balanceAfter` 
 | `description` | `String` | Descrição livre |
 | `createdAt` | `Instant` | Data/hora |
 
-### `Card`
+### `CreditCard`
 
-Cartão vinculado à conta. Cada conta tem **um único cartão**, criado automaticamente no momento do cadastro do usuário.
+Cartão vinculado à conta. Cada conta tem **um único cartão**, criado automaticamente no momento do cadastro do usuário. O número e o CVV ficam armazenados como hash (`AESEncryptionService`), nunca em texto puro.
 
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | `Long` | Identificador |
-| `account` | `Account` | Conta vinculada |
-| `cardNumber` | `String` | Número do cartão (único) |
-| `limitTotal` | `BigDecimal` | Limite total do cartão |
-| `limitAvailable` | `BigDecimal` | Limite disponível (cai a cada compra, restaura ao pagar fatura) |
-| `closingDay` | `int` | Dia do mês de fechamento da fatura |
-| `dueDay` | `int` | Dia do mês de vencimento da fatura |
-| `status` | `CardStatus` | `ACTIVE` ou `BLOCKED` |
+| `account` | `Account` | Conta vinculada (1-para-1) |
+| `holderName` | `String` | Nome do titular |
+| `numberHash` | `String` | Hash do número do cartão (único) |
+| `cvvHash` | `String` | Hash do CVV |
+| `expirationMonth` | `int` | Mês de validade |
+| `expirationYear` | `int` | Ano de validade |
+| `status` | `CreditCardStatus` | `ACTIVE` ou `BLOCKED` |
+| `creditLimit` | `BigDecimal` | Limite total do cartão (padrão R$ 5.000,00) |
+| `availableLimit` | `BigDecimal` | Limite disponível (cai a cada compra, restaura ao pagar fatura ou cancelar compra) |
+| `closingDay` | `Integer` | Dia do mês de fechamento da fatura (default 25) |
+| `dueDay` | `Integer` | Dia do mês de vencimento da fatura (default 10) |
 | `createdAt` | `Instant` | Data de criação |
+| `updatedAt` | `Instant` | Data da última alteração |
 
-**`CardStatus`** (enum): `ACTIVE`, `BLOCKED`.
+**`CreditCardStatus`** (enum): `ACTIVE`, `BLOCKED`.
 
 ### `Invoice`
 
@@ -112,16 +117,19 @@ Fatura mensal do cartão. Cada cartão tem várias faturas ao longo do tempo (um
 
 ### `CardPurchase`
 
-Cada compra feita no cartão. Vinculada à fatura `OPEN` no momento da compra.
+Cada compra feita no cartão. Compras à vista geram **um único** `CardPurchase`. Compras parceladas geram **N registros** (um por parcela), cada um vinculado à fatura `OPEN` do mês correspondente e agrupados pelo mesmo `installmentGroupId`. Todas as parcelas compartilham a mesma `reference` externa.
 
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | `Long` | Identificador |
-| `card` | `Card` | Cartão usado |
-| `invoice` | `Invoice` | Fatura na qual a compra entrou |
-| `amount` | `BigDecimal` | Valor da compra |
-| `description` | `String` | Descrição |
-| `reference` | `String` | Referência externa (ex: `"ORDER-42"`) |
+| `card` | `CreditCard` | Cartão usado |
+| `invoice` | `Invoice` | Fatura na qual a parcela entrou |
+| `amount` | `BigDecimal` | Valor desta parcela (já com possível ajuste de arredondamento na 1ª parcela) |
+| `description` | `String` | Descrição. Em compras parceladas recebe sufixo `" (N/Total)"` (ex: `"Compra X (2/6)"`) |
+| `reference` | `String` | Referência externa (ex: `"ORDER-42"`). **Compartilhada** por todas as parcelas. |
+| `installmentNumber` | `Integer` | Número da parcela (1, 2, 3…). Vale `1` em compras à vista. |
+| `installmentTotal` | `Integer` | Total de parcelas da compra. Vale `1` em compras à vista. |
+| `installmentGroupId` | `String` | UUID que agrupa todas as parcelas da mesma compra. `null` em compras antigas; preenchido sempre nas novas. |
 | `purchaseDate` | `Instant` | Data/hora da compra |
 
 ### `PaymentRequest`
@@ -182,26 +190,29 @@ Componente que roda no `ApplicationReadyEvent` e garante que existe **uma conta 
 
 Consultas no histórico de transações (`listByUser`, `listAll`).
 
-### `CardService`
+### `CreditCardService`
 
-Operações no cartão.
+Operações no cartão de crédito.
 
 Métodos principais:
-- `createCardForAccount(account)` — cria cartão de fábrica
-- `validateCard(cardNumber, cvv, expirationDate): CardValidationResponse` — valida os dados do cartão e retorna um identificador seguro para uso pelo ecommerce
-- `chargeCard(userId, amount, description, reference)` — registra compra, decrementa limite, vincula à fatura aberta
-- `blockCard(cardId)` / `unblockCard(cardId)`
+- `createCardForAccount(account)` — cria cartão de fábrica com limite inicial de R$ 5.000,00.
+- `validateCard(cardNumber, cvv, expirationMonth, expirationYear): CardValidationResponse` — valida hashes de número/CVV, validade e status. Retorna `cardId` + últimos 4 dígitos.
+- `chargeCard(cardId, amount, cvv, description, reference, installments)` — registra a compra. Para `installments == 1`, gera um único `CardPurchase`; para `installments > 1` (até 12), gera uma parcela por mês usando `getOrCreateOpenInvoice(card, referenceMonth)`, todas com o mesmo `installmentGroupId`. Decrementa `availableLimit` pelo valor total e credita a conta `MERCHANT` pelo valor total **imediatamente**.
+- `cancelPurchase(reference, description): BigDecimal` — desfaz a compra (todas as parcelas com aquela `reference`). Para cada parcela: deleta o registro, decrementa `totalAmount` da fatura, decrementa `paidAmount` proporcionalmente ao quanto da fatura já foi pago e reconcilia o status da fatura. Restaura o `availableLimit` apenas pela parte **não paga**; a parte **já paga** é devolvida ao cliente via `accountService.refund` (PIX). Retorna o valor que foi estornado em PIX (pode ser zero).
+- `blockCardByAccount(account)` / `unblockCardByAccount(account)`.
 
 ### `InvoiceService`
 
 Núcleo da lógica de fatura: criação, fechamento, pagamento, vencimento.
 
 Métodos principais:
-- `getOrCreateOpenInvoice(card): Invoice` — usado pelo `CardService` em cada compra
-- `closeInvoice(invoice)` — fecha período, abre nova fatura
-- `payInvoice(invoiceId, amount)` — pagamento manual pelo usuário
-- `chargeDueInvoices()` — debita automaticamente as faturas vencidas
-- `markOverdue(invoice)` — marca como `OVERDUE`, aplica restrições
+- `getOrCreateOpenInvoice(card): Invoice` — usado pelo `CreditCardService` em compras à vista e na **1ª parcela** de uma compra parcelada (fatura corrente).
+- `getOrCreateOpenInvoice(card, referenceMonth): Invoice` — sobrecarga usada pelas parcelas 2..N. Garante uma fatura `OPEN` para o mês solicitado (cria se não existir). Se já existir uma fatura nesse mês com status diferente de `OPEN`, lança `InvoiceNotCloseableException` — uma compra parcelada **não pode "encaixar" parcelas em faturas já fechadas**.
+- `addCardPurchase(invoice, cardPurchase)` — soma o `amount` da parcela ao `totalAmount` da fatura. Chamado uma vez por parcela.
+- `closeInvoice(invoice)` / `closeDueInvoices()` — fecha período.
+- `payInvoice(invoiceId, amount)` — pagamento manual pelo usuário.
+- `chargeDueInvoices()` — debita automaticamente as faturas vencidas.
+- `markAsOverdue(invoice, account, card)` — marca como `OVERDUE`, aplica restrições.
 
 ### `BillingScheduler`
 
@@ -251,10 +262,19 @@ public interface BankingFacade {
 
     // --- Cartão de crédito ---
     CardValidationResponse verifyCard(String cardNumber, String cvv, int expirationMonth, int expirationYear);
-    void chargeCard(Long cardId, BigDecimal amount, String cvv, String description, String reference);
 
-    // --- Estorno ---
+    // À vista (delega para a versão com installments = 1)
+    default void chargeCard(Long cardId, BigDecimal amount, String cvv, String description, String reference) {
+        chargeCard(cardId, amount, cvv, description, reference, 1);
+    }
+
+    // Parcelado (1 a 12 vezes "sem juros")
+    void chargeCard(Long cardId, BigDecimal amount, String cvv, String description, String reference, int installments);
+
+    // --- Cancelamento / Estorno ---
     void issueRefund(Long toUserId, BigDecimal amount, String reference, String description);
+    BigDecimal cancelCardPurchase(String reference, String description);
+    void applyCashback(Long toUserId, BigDecimal amount, String reference, String description);
 }
 ```
 
@@ -263,8 +283,11 @@ public interface BankingFacade {
 | `createPaymentRequest` | Cria uma `PaymentRequest` com status `PENDING`, recipient = `MERCHANT`, expirando em 30 minutos. **Não move dinheiro** ainda — só gera o código. Retorna o código para o ecommerce mostrar ao usuário. |
 | `cancelPaymentRequest` | Marca uma `PaymentRequest` `PENDING` como `CANCELLED`. Usado se o pedido for cancelado antes do pagamento. |
 | `verifyCard` | Recebe número, CVV e validade fornecidos pelo cliente no momento do **cadastro do cartão no ecommerce**. Valida que existe um `CreditCard` no banco com esses dados (compara hashes), confere expiração e status. Retorna o `cardId` se válido, lança exception se inválido. **Não move dinheiro.** É a porta para o ecommerce registrar um cartão sem precisar armazenar o número completo. |
-| `chargeCard` | Recebe `cardId` (já validado e armazenado no ecommerce) + CVV (digitado pelo usuário na hora da compra). Re-valida o CVV, checa limite e status do cartão, cria `CardPurchase`, decrementa `limitAvailable`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** (representando o repasse do banco emissor ao merchant). Publica `PaymentReceivedEvent` ao final. Síncrono. |
-| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente. Usado para estorno de pedidos cancelados. Sempre via PIX. |
+| `chargeCard` (à vista) | Recebe `cardId` (já validado e armazenado no ecommerce) + CVV (digitado pelo usuário na hora da compra). Re-valida o CVV, checa limite e status do cartão, cria **um único** `CardPurchase` (`installmentNumber = 1`, `installmentTotal = 1`), decrementa `availableLimit`, soma na fatura `OPEN`, **e credita a conta da empresa imediatamente** pelo valor total (representando o repasse do banco emissor ao merchant). Síncrono. |
+| `chargeCard` (parcelado, `installments > 1`) | Mesmas validações da versão à vista. Em vez de um único registro, cria **N `CardPurchase`** (um por parcela), cada um na fatura `OPEN` do mês correspondente — a primeira parcela cai na fatura atual e as próximas em `referenceMonth + 1`, `referenceMonth + 2`, … via `InvoiceService.getOrCreateOpenInvoice(card, referenceMonth)`. Todas compartilham o mesmo `reference` e um `installmentGroupId` (UUID). O `availableLimit` é decrementado pelo **valor total da compra** de uma vez, e a conta da empresa também é creditada pelo **valor total imediatamente** (banco emissor financia o parcelamento). O valor por parcela usa `RoundingMode.DOWN`; o resto é somado à 1ª parcela para garantir que a soma das parcelas seja exatamente igual ao valor da compra. Aceita `installments` de 1 a 12 (`IllegalArgumentException` fora desse range). |
+| `issueRefund` | Débito na conta da empresa + crédito na conta do cliente, via PIX. Usado para estorno de pedidos pagos via **PIX** e para creditar a parte de uma compra parcelada cuja fatura o cliente já pagou. |
+| `cancelCardPurchase` | **Cancela uma compra no cartão pela `reference`** (ex: `"ORDER-42"`). Busca **todas as parcelas** com aquela `reference` (compras parceladas) e, para cada uma: (1) calcula quanto da parcela já foi pago (proporcional ao `paidAmount`/`totalAmount` da fatura; parcelas em fatura `PAID` contam como 100% pagas, em fatura `OPEN` contam como 0%), (2) deleta o `CardPurchase`, (3) decrementa o `totalAmount` da fatura pelo valor da parcela e o `paidAmount` pelo valor já pago, (4) reconcilia o status da fatura. Ao fim, restaura o `availableLimit` do cartão pela **soma das parcelas ainda não pagas** (limitado pelo `creditLimit`) e dispara um `issueRefund` via PIX pela **soma já paga** (se for > 0). Retorna o valor estornado em PIX. **Substitui o estorno PIX integral em compras de cartão.** |
+| `applyCashback` | Crédito direto na conta do cliente vindo da conta `MERCHANT`. Usado pelo ecommerce para conceder 5% de cashback em compras no cartão para clientes `GOLD` (gera `Transaction` do tipo `REFUND` com descrição de cashback). |
 
 `AccountInfo` é um record contendo `accountNumber`, `balance` e `status` — versão segura para outros módulos consumirem sem expor a entidade `Account`.
 
@@ -313,7 +336,28 @@ Quando a fatura é paga:
 
 ### Compra entra na fatura aberta
 
-Toda compra no cartão chama `InvoiceService.getOrCreateOpenInvoice(card)`, que retorna a fatura `OPEN` atual (criando uma se não existir). Após o fechamento, novas compras vão para a próxima fatura.
+Toda compra **à vista** no cartão chama `InvoiceService.getOrCreateOpenInvoice(card)` e gera **um único** `CardPurchase` na fatura `OPEN` atual (criando-a se não existir). Após o fechamento, novas compras vão para a próxima fatura.
+
+### Parcelamento de compras no cartão
+
+Compras no cartão podem ser parceladas em **1 a 12 vezes sem juros**. Cada parcela vira um `CardPurchase` independente, vinculado à fatura `OPEN` do mês correspondente:
+
+- A 1ª parcela cai na fatura corrente (`getOrCreateOpenInvoice(card)`).
+- A 2ª parcela cai na fatura do mês seguinte (`getOrCreateOpenInvoice(card, refMonth.plusMonths(1))`), criando-a se necessário.
+- E assim por diante até a N-ésima parcela.
+
+Todas as parcelas compartilham:
+
+- Mesma `reference` (ex: `"ORDER-42"`) — usada para localizar todas no cancelamento.
+- Mesmo `installmentGroupId` (UUID) — usado para agrupá-las em consultas/relatórios.
+- `installmentNumber` / `installmentTotal` para indicar `2/6`, `3/6` etc.
+
+O valor por parcela é `amount.divide(installments, 2, RoundingMode.DOWN)`; o resto da divisão é somado à 1ª parcela, garantindo que `Σ parcelas == amount`.
+
+No momento da compra:
+
+- O `availableLimit` é decrementado pelo **valor total da compra** (não pelo valor de uma parcela).
+- A conta `MERCHANT` é creditada pelo **valor total**, imediatamente (o banco emissor financia o parcelamento).
 
 ### Fluxo de cobrança PIX (assíncrono)
 
@@ -376,11 +420,30 @@ no momento do pagamento da fatura:
 
 O efeito **net** é o mesmo do PIX: o cliente paga R$ X, a empresa recebe R$ X. A diferença é o intervalo de tempo entre as duas pontas, durante o qual o banco efetivamente "empresta" o valor — representando, conceitualmente, os juros e taxas que o banco ganha (fora do nosso escopo de modelagem).
 
-**Estorno (sempre via PIX, da empresa para o cliente):**
+**Estorno — depende do meio de pagamento original:**
+
+Para pedidos pagos via **PIX**, o estorno é um PIX da empresa para o cliente, pelo valor total:
 
 ```
 empresa ──[R$ X]──> cliente   (descrição: "Estorno do pedido ORDER-X")
 ```
+
+Para pedidos pagos no **cartão de crédito**, o estorno **cancela a compra** em vez de emitir um PIX integral. O `cancelCardPurchase(reference, description)`:
+
+1. Localiza **todas** as parcelas com aquela `reference` (uma só, em compras à vista; N, em parceladas).
+2. Para cada parcela: deleta o `CardPurchase` e desfaz seu valor da fatura (`totalAmount -= amount`, `paidAmount -= amount * paidRatio`). Faturas que ficam com `totalAmount` zerado ou totalmente quitadas são reconciliadas para `PAID`.
+3. Restaura o `availableLimit` do cartão pela soma das parcelas que **ainda não tinham sido pagas** (limitado pelo `creditLimit`).
+4. Apenas o **valor já pago** (parcelas em fatura `PAID`, ou a fração proporcional ao `paidAmount` de uma fatura parcial) é devolvido ao cliente via PIX (`issueRefund`).
+
+```
+no momento do cancelamento:
+    [banco emissor] ←─[R$ não-pago]── compra deletada    (limite volta)
+    empresa ──[R$ já-pago]──> cliente                    (PIX, só se > 0)
+```
+
+Em compras inteiramente dentro de uma fatura ainda `OPEN` (caso comum: cancelamento no mesmo mês da compra), **nenhum dinheiro se move** — o cartão simplesmente volta a ter o limite liberado e a fatura volta ao estado anterior. Isso espelha o comportamento real do mercado, em que cancelar uma compra antes do fechamento da fatura simplesmente "some" do extrato.
+
+Em compras parceladas que já tiveram faturas pagas, o cliente recebe um PIX correspondente exatamente ao que ele já pagou daquela compra; o que faltava pagar simplesmente desaparece da fatura.
 
 ## Estratégia de cobrança automática
 
@@ -425,7 +488,7 @@ Em produção, o bean é `Clock.systemDefaultZone()`. Em demo/teste, pode ser su
 
 ### Consumido por
 
-- **`ecommerce`** — usa `BankingFacade` para `createPaymentRequest` (gera código PIX no checkout), `chargeCard` (pagamento síncrono via cartão) e `issueRefund` (estorno em caso de cancelamento).
+- **`ecommerce`** — usa `BankingFacade` para `createPaymentRequest` (gera código PIX no checkout), `chargeCard` (pagamento síncrono via cartão, à vista ou parcelado em até 12x), `cancelCardPurchase` (estorno de pedidos pagos no cartão), `issueRefund` (estorno de pedidos pagos via PIX e da parte já paga de compras parceladas) e `applyCashback` (5% de cashback para clientes `GOLD` que pagam com cartão).
 
 ### Depende de
 
